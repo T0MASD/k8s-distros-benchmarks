@@ -24,9 +24,12 @@ runs the same Kubernetes minor, so the rows are comparable.
 
 ## What you need
 
-A Linux host with KVM (`/dev/kvm`), 2 free GB of RAM per VM and about 5 GB for
-the downloaded base images. `make deps` checks everything and tells you what to
-install:
+A Linux host with KVM (`/dev/kvm`), 4 GB of free RAM per VM (the VMs are 2 vCPU /
+4096 MB and run one at a time), about 1.5 GB for the downloaded base images and
+room for ~25 GB of VM disks — `bench/.state/*/disk.qcow2` declares 20 GB each and
+is thin-provisioned, so what it costs is what each distro actually writes: measured
+at 1.0 GB (Talos) to 6.0 GB (RKE2), 23 GB for all seven together. `make deps`
+checks the tools and tells you what to install:
 
 - required: `qemu-system-x86_64`, `curl`, `jq`, `python3`, `make`
 - for the benchmark: `docker` (Prometheus + Grafana), `ssh`/`scp`, `talosctl`,
@@ -47,6 +50,8 @@ make bench-suite         # the comparison as shipped, 60 idle minutes each, ~9-1
 make bench-suite-etcd    # the blog's comparison: every node on etcd
 make bench-report        # the table, as percentages vs kubeadm
 make bench-report-etcd   # that table, and fail if any row is not on etcd
+make bench-teardown      # stop the VMs and the observers
+make bench-clean         # reclaim ~25 GB of thin VM disks (results are kept)
 ```
 
 `make bench-quick` first. It runs the whole thing with 5 minutes of settle and

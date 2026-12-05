@@ -54,6 +54,46 @@ check kubectl kubectl
 check helm helm
 
 echo
+echo "Host"
+# Not tools, and not fatal here — run.sh dies without /dev/kvm and QEMU fails
+# loudly when a qcow2 runs out of room. But both failures arrive hours into a
+# suite, and "you needed 30 GB and had 8" is a bad thing to learn at 4am, so say
+# the numbers up front.
+lab_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+if [ -e /dev/kvm ]; then
+  printf '  ok      %-16s %s\n' "/dev/kvm" "hardware virtualisation"
+else
+  missing=$((missing + 1))
+  printf '  MISSING %-16s %s\n' "/dev/kvm" "without it QEMU falls back to TCG and every CPU number is fiction"
+fi
+
+free_gb="$(df -BG --output=avail "$lab_dir" 2>/dev/null | tail -1 | tr -dc '0-9')"
+if [ -n "$free_gb" ]; then
+  # 1.5 GB of golden images + ~6 GB for the fattest VM disk + room for the rest of
+  # the seven to be measured without failing mid-window.
+  if [ "$free_gb" -ge 30 ]; then
+    printf '  ok      %-16s %s\n' "free disk" "${free_gb} GB at $lab_dir"
+  else
+    missing=$((missing + 1))
+    printf '  MISSING %-16s %s GB at %s — want 30 (images ~1.5, VM disks up to ~25); make bench-clean reclaims the last run\n' \
+      "free disk" "$free_gb" "$lab_dir"
+  fi
+fi
+
+mem_gb="$(awk '/MemTotal/ {printf "%d", $2 / 1048576}' /proc/meminfo 2>/dev/null)"
+if [ -n "$mem_gb" ]; then
+  # legs run one at a time, so this is one 4 GB VM plus the observers
+  if [ "$mem_gb" -ge 6 ]; then
+    printf '  ok      %-16s %s\n' "RAM" "${mem_gb} GB (one 4 GB VM at a time)"
+  else
+    missing_optional=$((missing_optional + 1))
+    printf '  MISSING %-16s %s GB — a 4096 MB VM plus Prometheus and Grafana wants ~6, and a starved VM measures the host\n' \
+      "RAM" "$mem_gb"
+  fi
+fi
+
+echo
 if [ "$missing" -eq 0 ]; then
   if [ "$missing_optional" -gt 0 ]; then
     echo "all required tools present ($missing_optional optional missing)"
