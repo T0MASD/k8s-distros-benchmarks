@@ -6,7 +6,6 @@
 guest_kubectl() { printf 'k8s kubectl'; }
 
 phase_pre() {
-  SEED_ISO="$(ubuntu_seed_iso canonical)"
   [ -n "${CANONICAL_K8S_CHANNEL:-}" ] || die "CANONICAL_K8S_CHANNEL unresolved"
 }
 

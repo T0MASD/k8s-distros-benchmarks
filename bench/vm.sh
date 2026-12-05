@@ -56,6 +56,9 @@ build_cmd() { # distro boot(iso|disk) seed
   local fwd="hostfwd=tcp::${ssh_port}-:22,hostfwd=tcp::${node_port}-:9100,hostfwd=tcp::${api_port}-:6443"
   [ "$os" = talos ] && fwd="$fwd,hostfwd=tcp::${talos_port}-:50000"
 
+  # SC2054 fires on the commas inside single elements ("-name guest=x,debug-..."):
+  # those are QEMU's own option separators, and each element is one argument.
+  # shellcheck disable=SC2054
   local -a cmd=(
     "$QEMU"
     # guest name only: QEMU's -name has no debug-concurrency (that is libvirt),

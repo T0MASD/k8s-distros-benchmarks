@@ -5,7 +5,6 @@
 guest_kubectl() { printf 'k0s kubectl'; }
 
 phase_pre() {
-  SEED_ISO="$(ubuntu_seed_iso k0s)"
   [ -n "${K0S_VERSION:-}" ] || die "K0S_VERSION unresolved"
 }
 

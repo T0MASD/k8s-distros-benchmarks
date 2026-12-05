@@ -147,6 +147,26 @@ case "${coverage:-}" in
 esac
 awk -v c="${coverage:-0}" 'BEGIN{ exit !(c+0 >= 0.95) }' || warn "$DISTRO: only $(printf '%.0f' "$(awk -v c="$coverage" 'BEGIN{print c*100}')")% of scrapes succeeded during the window — averages are over a partly blind period"
 
+# Two conditions make a row unusable rather than merely noisy, and neither shows
+# up in an average: the node rebooted inside the window (node_boot_time_seconds
+# changes, so the "one hour idle" is really two shorter boots), or Prometheus was
+# blind for a chunk of it. In sequential mode a blind window means something is
+# wrong here and the warning above is enough; in --parallel it usually means the
+# host is oversubscribed, which is a finding about the run rather than about the
+# distro, so it must be a decision rather than a silently published number.
+bt_min="$(awk -F'\t' '$1=="boot_time_min"{print $2}' "$metrics_tsv")"
+bt_max="$(awk -F'\t' '$1=="boot_time_max"{print $2}' "$metrics_tsv")"
+if [ -n "${bt_min:-}" ] && [ "$bt_min" != null ] && [ "$bt_min" != "$bt_max" ]; then
+  [ "${BENCH_ALLOW_REBOOTED_WINDOW:-0}" = 1 ] \
+    || die "$DISTRO: the node rebooted inside the window (boot time $bt_min -> $bt_max), so this is not an idle measurement. Re-run the leg, or set BENCH_ALLOW_REBOOTED_WINDOW=1 to keep it anyway."
+fi
+if [ "${BENCH_PARALLEL:-0}" = 1 ]; then
+  if ! awk -v c="${coverage:-0}" 'BEGIN{ exit !(c+0 >= 0.95) }'; then
+    [ "${BENCH_ALLOW_BLIND_WINDOW:-0}" = 1 ] \
+      || die "$DISTRO: only $(printf '%.0f' "$(awk -v c="${coverage:-0}" 'BEGIN{print c*100}')")% of scrapes landed while ${BENCH_PARALLEL_N:-several} VMs ran at once — that is normally host contention, not the distro being quiet. Give the host enough cores/RAM for every VM, or set BENCH_ALLOW_BLIND_WINDOW=1."
+  fi
+fi
+
 jq -n \
   --arg distro "$DISTRO" --arg run_id "$RUN_ID" \
   --arg start "$(to_iso "$start")" --arg end "$(to_iso "$end")" --argjson minutes "$mins" \

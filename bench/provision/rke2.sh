@@ -6,7 +6,6 @@ guest_kubectl() {
 }
 
 phase_pre() {
-  SEED_ISO="$(ubuntu_seed_iso rke2)"
   [ -n "${RKE2_VERSION:-}" ] || die "RKE2_VERSION unresolved"
 }
 

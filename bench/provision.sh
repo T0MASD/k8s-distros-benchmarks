@@ -161,7 +161,10 @@ phase_pre
 
 case "$(distro_os "$DISTRO")" in
   ubuntu)
-    "$BENCH_DIR/vm.sh" up "$DISTRO" --seed "${SEED_ISO:-}"
+    # Every Ubuntu leg uses the same cloud-init seed shape, so it is built here
+    # instead of in each leg; a leg can still set SEED_ISO itself to change it.
+    [ -n "${SEED_ISO:-}" ] || SEED_ISO="$(ubuntu_seed_iso "$DISTRO")"
+    "$BENCH_DIR/vm.sh" up "$DISTRO" --seed "$SEED_ISO"
     wait_for_ssh "$DISTRO" "${BENCH_SSH_TIMEOUT:-600}" || die "$DISTRO: VM never answered ssh"
     ubuntu_base_prep "$DISTRO"
     phase_install

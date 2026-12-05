@@ -5,7 +5,6 @@
 guest_kubectl() { printf 'export KUBECONFIG=/etc/kubernetes/admin.conf; kubectl'; }
 
 phase_pre() {
-  SEED_ISO="$(ubuntu_seed_iso kubeadm)"
   [ -n "${K8S_VERSION:-}" ] || die "K8S_VERSION unresolved"
 }
 
@@ -47,6 +46,6 @@ phase_install() {
 phase_ready_check() {
   wait_node_ready kubeadm || return 1
   record_installed_versions kubeadm \
-    "$(vm_run kubeadm 'kubeadm version -o json' | jq -r .clientVersion)" \
+    "$(vm_run kubeadm 'kubeadm version -o json' | jq -r '.clientVersion.gitVersion // .gitVersion // empty')" \
     "$(guest_version kubeadm)"
 }

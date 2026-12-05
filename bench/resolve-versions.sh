@@ -240,7 +240,7 @@ r_kairos_tag() {
 r_kairos_asset() {
   local tag="${RES[KAIROS_VERSION]:-}" variant="${KAIROS_VARIANT:-standard}" flavor="${KAIROS_FLAVOR:-k3s}"
   [ -n "$tag" ] || return 1
-  local clean="${tag#v}" names n best=""
+  local clean="${tag#v}" names n best="" pat
   names="$(gh_api "repos/kairos-io/kairos/releases/tags/${tag}" | jq -r '.assets[].name' 2>/dev/null)"
   [ -n "$names" ] || return 1
   while IFS= read -r n; do
@@ -250,7 +250,11 @@ r_kairos_asset() {
     case "$n" in *-"${variant}"-amd64*) ;; *) continue ;; esac
     case "$n" in *"-v${clean}-"*) ;; *) continue ;; esac
     if [ "$flavor" != "generic" ]; then
-      case "$n" in *-"${flavor}"v"${KM}."*) ;; *) continue ;; esac
+      # one pattern in one variable: writing it with the quotes interleaved
+      # (star-dash-quote-flavor-quote-v-quote-KM-quote-dot-star) trips SC2140 and
+      # is easy to get wrong when the flavour and the minor are glued together
+      pat="*-${flavor}v${KM}.*"
+      case "$n" in "$pat") ;; *) continue ;; esac
     fi
     best="$n"
   done <<< "$(printf '%s\n' "$names" | sort -V)"

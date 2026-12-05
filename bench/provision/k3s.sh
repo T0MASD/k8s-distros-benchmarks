@@ -5,7 +5,6 @@
 guest_kubectl() { printf 'export KUBECONFIG=/etc/rancher/k3s/k3s.yaml; k3s kubectl'; }
 
 phase_pre() {
-  SEED_ISO="$(ubuntu_seed_iso k3s)"
   [ -n "${K3S_VERSION:-}" ] || die "K3S_VERSION unresolved"
 }
 

@@ -260,7 +260,7 @@ push_file() {
   tmp="/tmp/$(basename "$local_file")"
   vm_scp "$d" "$local_file" "$tmp"
   case "$(distro_os "$d")" in
-    ubuntu) vm_run "$d" "install -m 0644 -o $user -g $user $tmp ${remote#$HOME/}" ;;
+    ubuntu) vm_run "$d" "install -m 0644 -o $user -g $user $tmp ${remote#"$HOME/"}" ;;
     *) vm_run "$d" "install -m 0644 $tmp '$remote'" ;;
   esac
 }

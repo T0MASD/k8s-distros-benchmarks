@@ -27,7 +27,6 @@ TEARDOWN=1
 FETCH=1
 CHECK_PROM=1
 RUNS=1
-QUICK=0
 
 for a in "$@"; do
   case "$a" in
@@ -39,7 +38,7 @@ for a in "$@"; do
     --runs=*) RUNS="${a#*=}" ;;
     --idle=*) IDLE_MINUTES="${a#*=}" ;;
     --settle=*) SETTLE_MINUTES="${a#*=}" ;;
-    --quick) QUICK=1; SETTLE_MINUTES=5; IDLE_MINUTES=15 ;;
+    --quick) SETTLE_MINUTES=5; IDLE_MINUTES=15 ;;   # short windows, same plumbing
     -h|--help) awk 'NR>2{ if ($0 !~ /^#/) exit; sub(/^# ?/, ""); print }' "${BASH_SOURCE[0]}"; exit 0 ;;
     *) die "unknown argument: $a" ;;
   esac
@@ -55,6 +54,7 @@ log "run $RUN_ID: ${#SELECTED[@]} distros (${SELECTED[*]}), Kubernetes $(lock_ge
 log "VM shape: ${VM_CPUS} vCPU / ${VM_MEMORY} MB / ${VM_DISK} disk; settle ${SETTLE_MINUTES}m + idle ${IDLE_MINUTES}m"
 if [ "$PARALLEL" = 1 ]; then
   log "parallel idle: ${#SELECTED[@]} VMs at once — only fair if the host has $((${#SELECTED[@]} * VM_CPUS)) vCPU and $((${#SELECTED[@]} * VM_MEMORY)) MB free, otherwise host contention becomes the measurement"
+  export BENCH_PARALLEL=1 BENCH_PARALLEL_N="${#SELECTED[@]}"
 fi
 
 # ---------------------------------------------------------------------------
@@ -62,6 +62,24 @@ fi
 # ---------------------------------------------------------------------------
 if [ "$CHECK_PROM" = 1 ] && ! curl -fsS --max-time 5 "${BENCH_PROM_URL:-http://127.0.0.1:9090}/-/ready" >/dev/null 2>&1; then
   die "Prometheus is not answering on ${BENCH_PROM_URL:-http://127.0.0.1:9090} — run: make bench-observe"
+fi
+
+# Recreate the observers rather than reusing whatever is up. Two reasons, both of
+# which bit during development: the bind mount of bench/observe/targets is pinned
+# to the directory that existed when the container was created (delete and
+# recreate that directory and the running Prometheus is reading a directory no
+# longer on disk), and the TSDB carries series from earlier runs, so a row could
+# quietly be averaged over samples from a different VM. Recreating costs a few
+# seconds and guarantees every sample in a row came from this run's windows.
+if [ "$CHECK_PROM" = 1 ] && command -v docker >/dev/null 2>&1 \
+   && docker inspect bench-prometheus >/dev/null 2>&1; then
+  log "recreating the observer stack (fresh target mount, empty TSDB for this run)"
+  (cd "$BENCH_DIR/observe" && docker compose up -d --force-recreate prometheus grafana >/dev/null 2>&1) \
+    || warn "could not recreate the observers — reusing the running ones"
+  for _ in $(seq 1 30); do
+    curl -fsS --max-time 3 "${BENCH_PROM_URL:-http://127.0.0.1:9090}/-/ready" >/dev/null 2>&1 && break
+    sleep 1
+  done
 fi
 
 if [ "$FETCH" = 1 ]; then
