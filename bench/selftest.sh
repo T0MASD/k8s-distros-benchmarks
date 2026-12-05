@@ -12,8 +12,10 @@
 #   make bench-selftest
 #
 # Everything happens in throwaway state/results dirs, so a real run is not
-# touched. It borrows the distro name k3s for the label; do not run this while a
-# real k3s measurement is in flight.
+# touched. It borrows a distro name for the label (k3s by default, or pass one);
+# do not run it while a suite is in flight, because the fake series carry that
+# same distro label and Prometheus would then hold two sets of series for the same
+# distro — enough to make collect.sh's vector subtractions return nothing.
 # ==============================================================================
 set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
@@ -65,6 +67,11 @@ jq -n --arg os ubuntu --argjson mem "${VM_MEMORY}" --argjson cpus "${VM_CPUS}" \
     installer_version:"selftest", running_kubelet:"v0.0.0-selftest", target_k8s_minor:"0.0"}' > "$STATE/$NAME/meta.json"
 
 log "selftest: waiting for Prometheus to scrape $PROM_TARGET_HOST:$PORT"
+# Fail here rather than after the whole window: an unreachable Prometheus is
+# almost always "make bench-observe was never run", and waiting 120s for up=1 to
+# conclude that wastes the two minutes of samples just accumulated.
+curl -fsS --max-time 5 "$PROM_URL/-/ready" >/dev/null 2>&1 \
+  || die "Prometheus is not answering on $PROM_URL — run: make bench-observe (or export BENCH_PROM_URL if it lives elsewhere)"
 curl -fsSL --max-time 5 "$PROM_URL/-/reload" >/dev/null 2>&1 || true
 waited=0
 until [ "$(curl -fsSL --max-time 5 "$PROM_URL/api/v1/query" \
@@ -85,15 +92,47 @@ log "selftest: mem_bytes=$got (synthetic expectation ~${expect}, tolerance is th
 awk -v g="$got" -v e="$expect" 'BEGIN{ d=(g-e)/e; if (d<0) d=-d; exit !(d < 0.25) }' \
   || die "selftest: mem_bytes is off by more than 25% — the query or the labels are wrong"
 
-# exact checks: the exporter serves a fixed 20 GiB filesystem with 12 GiB free,
-# so these must match to the byte or the query is picking up the wrong series
+# Exact checks. The fake exporter deliberately serves four filesystems: `/` on
+# ext4 (20 GiB, 12 GiB free) and `/var` on xfs (4 GiB, 3 GiB free), which are the
+# mounts an install lives on, plus a tmpfs `/run` and a containerd `overlay` that
+# must NOT be counted — counting them would bill RAM as disk. Immutable bases make
+# this the easiest metric to get wrong (Talos has no `/` at all, Kairos keeps state
+# on /oem), so the numbers are asserted to the byte: if the mountpoint/fstype
+# filter in collect.sh and the Grafana disk panels drift apart, this fails.
 size="$(jq -r '.metrics.disk_size_bytes' "$out")"
 used="$(jq -r '.metrics.disk_used_bytes' "$out")"
-[ "$size" = "21474836480" ] || die "selftest: disk_size_bytes=$size, expected 21474836480 — mountpoint/fstype filter is wrong"
-[ "$used" = "8589934592" ] || die "selftest: disk_used_bytes=$used, expected 8589934592"
+want_size="$(( 20 * 1024**3 + 4 * 1024**3 ))"
+want_used="$(( 8 * 1024**3 + 1 * 1024**3 ))"
+[ "$size" = "$want_size" ] || die "selftest: disk_size_bytes=$size, expected $want_size (/ + /var, no tmpfs/overlay) — the mountpoint/fstype filter is wrong"
+[ "$used" = "$want_used" ] || die "selftest: disk_used_bytes=$used, expected $want_used"
 
 cpu="$(jq -r '.metrics.cpu_percent' "$out")"
 awk -v c="$cpu" 'BEGIN{ exit !(c > 0 && c < 100) }' || die "selftest: cpu_percent=$cpu out of range"
+
+# Every metric report.py knows about must come back non-null. Named here rather
+# than hardcoded so adding a column to report.py without teaching collect.sh
+# about it fails the selftest instead of printing a blank cell forever.
+missing="$(python3 - "$out" "$BENCH_DIR/report.py" <<'PY'
+import importlib.util, json, sys
+# argv[1] is the result file, argv[2] report.py — python reads this from stdin, so
+# there is no __file__ to locate report.py from
+spec = importlib.util.spec_from_file_location("bench_report", sys.argv[2])
+report = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(report)
+row = json.load(open(sys.argv[1]))
+print(" ".join(k for k, _, _ in report.METRICS if row["metrics"].get(k) is None))
+PY
+)"
+[ -z "$missing" ] || die "selftest: these metrics came back null: $missing"
+
+# Continuity: the fake exporter never reboots and is always reachable, so a
+# window here is by definition fully covered. Anything else means the fields
+# collect.sh derives (up coverage, boot time, the rebooted flag) are broken, and
+# those are what make a real row trustworthy.
+[ "$(jq -r '.continuity.up_coverage' "$out")" = "1" ] || die "selftest: up_coverage should be 1 for a fake exporter that never fails"
+[ "$(jq -r '.continuity.rebooted' "$out")" = "false" ] || die "selftest: continuity.rebooted should be false"
+[ "$(jq -r '.continuity.samples' "$out")" != "null" ] || die "selftest: continuity.samples missing — collect.sh is not recording scrape history"
+log "selftest: continuity ok (coverage=$(jq -r .continuity.up_coverage "$out"), samples=$(jq -r .continuity.samples "$out"))"
 
 for k in disk_io_bytes net_bytes; do
   v="$(jq -r --arg k "$k" '.metrics[$k]' "$out")"

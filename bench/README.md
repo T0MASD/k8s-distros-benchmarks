@@ -24,8 +24,13 @@ Five metrics, averaged or totalled over the idle window, exactly as the blog did
 | Network I/O | `increase(receive) + increase(transmit)`, virtual interfaces excluded |
 | Disk usage | filesystem size across the mounts that hold the install |
 
-Plus continuity checks the blog could not make: `up` coverage over the window,
-and a boot-time sample so a reboot during measurement is visible.
+Plus continuity checks the blog could not make, which are enforced rather than
+merely printed: if `node_boot_time_seconds` changes inside the window the node
+rebooted and `collect.sh` refuses to average across two boots
+(`BENCH_ALLOW_REBOOTED_WINDOW=1` overrides); `up` coverage below 95% is a warning
+in a sequential run and fatal in `--parallel`, where a missing scrape usually
+means the host is oversubscribed rather than the distro being quiet
+(`BENCH_ALLOW_BLIND_WINDOW=1` overrides).
 
 **Inclusion rule (same as the blog):** only distros that can grow to a real
 cluster — control plane and etcd on the node, worker nodes possible. Single-node
@@ -217,10 +222,12 @@ bench/
 |---|---|
 | `accel=kvm` refused, VM will not start | `/dev/kvm` missing or not writable by you — add yourself to the `kvm` group |
 | `QEMU exited` a few seconds after boot | `bench/vm.sh logs <distro>` — one command, tails QEMU's stderr, the serial log and `apply-config.log` |
-| A distro never reaches Ready | `bench/vm.sh logs <distro>`, then `bench/vm.sh console <distro>`; on Talos also `talosctl --nodes 127.0.0.1:<port> logs` |
+| A distro never reaches Ready | `bench/vm.sh logs <distro>`, then `bench/vm.sh console <distro>`; on Talos also `talosctl logs --nodes 127.0.0.1 --endpoints 127.0.0.1:50015 --talosconfig bench/.state/talos/config/talosconfig` (authenticated calls want a bare address in `--nodes` and the port only in `--endpoints`) |
 | `the API rejected the machine config` (Talos) | the exact schema error is printed and kept in `bench/.state/talos/apply-config.log`; Talos validates each of the ~28 config documents separately, so patch config with `gen config` flags, never with yq over the whole file |
 | `no data for mem_bytes` | exporter not running or wrong port: `make bench-status`, and Prometheus targets at `:9090/targets` |
 | `up` coverage low over the window | VM was rebooting or paused — re-run that distro |
+| `the node rebooted inside the window` | true positive, not a bug: the average would span two boots. Re-run the leg (`bench/provision.sh <distro>` then `bench/collect.sh <distro>`), or keep it with `BENCH_ALLOW_REBOOTED_WINDOW=1` |
+| `only NN% of scrapes landed` (parallel runs) | the host is oversubscribed — the VMs are stealing the time the scrape needs. Give the host `n × VM_CPUS` cores and `n × VM_MEMORY` MB for `--parallel n`, or run sequentially |
 | SSH never comes up | first boot does `apt-get upgrade`; raise `BENCH_SSH_TIMEOUT` |
 | Kairos install seems stuck | `BENCH_KAIROS_INSTALL_TIMEOUT`, and `bench/vm.sh logs kairos` |
 | Version resolution rate-limited | export `GITHUB_TOKEN`, or install `gh` and authenticate |

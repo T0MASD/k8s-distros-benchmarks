@@ -1,0 +1,68 @@
+name: check
+
+# Neither job boots a VM, so neither needs /dev/kvm: one lints the scripts, the
+# other proves the measurement path (file_sd -> Prometheus -> collect.sh ->
+# report.py) against the fake exporters in bench/observe/fake-exporter.py. The
+# distro installs themselves need KVM and a couple of hours, which is not what CI
+# is for — see `make bench-quick` for that.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  shellcheck:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends shellcheck
+      - name: Shell scripts
+        run: shellcheck -S warning bench/*.sh bench/provision/*.sh
+      - name: Python
+        run: python3 -m py_compile bench/report.py bench/observe/fake-exporter.py
+      - name: Generated files are not committed
+        run: |
+          for f in versions.env versions.lock.json; do
+            if git ls-files --error-unmatch "$f" >/dev/null 2>&1; then
+              echo "$f is committed — it is generated from versions.conf"; exit 1
+            fi
+          done
+      - name: No images or VM state in the tree
+        run: |
+          if git ls-files | grep -qE '\.(iso|qcow2|img)$|^images/|^bench/\.state/|^bench/results/'; then
+            echo "an installation asset is tracked; keep images/ and state out of the repo"; exit 1
+          fi
+
+  measurement-path:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install host tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            qemu-system-x86 qemu-utils jq genisoimage python3 curl ca-certificates make
+          curl -fsSL -o /usr/local/bin/talosctl \
+            "https://github.com/siderolabs/talos/releases/latest/download/talosctl-linux-amd64"
+          sudo chmod +x /usr/local/bin/talosctl
+      - name: Resolve versions from versions.conf
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: make versions-refresh
+      - name: Report what the host is missing
+        run: make deps || true      # informational; optional tools are allowed to be absent
+      - name: Scrape, query, collect, report
+        run: make bench-selftest
+      - name: The report renders in every format
+        run: |
+          bench/report.py --format text
+          bench/report.py --format markdown
+          bench/report.py --format html
+          bench/report.py --format json | python3 -m json.tool >/dev/null
