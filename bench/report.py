@@ -139,7 +139,9 @@ def render_text(rows: dict[str, dict], baseline: str) -> str:
         base = rows[baseline]["metrics"]
 
     labels = [label for _, label, _ in METRICS]
-    widths = [10, 15] + [18] * len(METRICS)
+    # 16 for the kubernetes column: a distro-prefixed version like
+    # v1.37.3+k3s1 is 14 chars, and at 15 the next cell butts up against it
+    widths = [10, 16] + [18] * len(METRICS)
     header = "".join(f"{h:<{w}}" for h, w in zip(["distro", "kubernetes"] + labels, widths))
     lines.append(header.rstrip())
     lines.append("-" * len(header.rstrip()))

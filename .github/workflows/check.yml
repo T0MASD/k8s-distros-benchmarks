@@ -64,9 +64,7 @@ jobs:
         run: make bench-observe     # waits for /-/ready, so the next step is not racing it
       - name: Scrape, query, collect, report
         run: make bench-selftest
-      - name: The report renders in every format
-        run: |
-          bench/report.py --format text
-          bench/report.py --format markdown
-          bench/report.py --format html
-          bench/report.py --format json | python3 -m json.tool >/dev/null
+        # the selftest already renders text, markdown, html and json and asserts each
+        # one, so there is nothing left for a separate report step to check — and it
+        # would have nothing to read, since the selftest works in a throwaway results
+        # dir and cleans it up

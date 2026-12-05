@@ -40,21 +40,45 @@ export BENCH_STATE_DIR="$STATE" BENCH_RESULTS_DIR="$RESULTS"
 
 PORT="${BENCH_SELFTEST_PORT:-$((NODE_PORT_BASE + 7))}"   # outside the per-distro block
 TARGET_FILE="$TARGETS_DIR/selftest-$NAME.json"
+STALE_TARGET="$TARGETS_DIR/$NAME.json"
+STALE_BACKUP=""
 pid=""
 
 cleanup() {
   [ -n "$pid" ] && kill "$pid" 2>/dev/null || true
   rm -f "$TARGET_FILE"
+  # put back whatever the real leg had published, so running the selftest does not
+  # leave Prometheus with a hole where a distro's scrape target used to be
+  [ -n "$STALE_BACKUP" ] && [ -f "$STALE_BACKUP" ] && mv "$STALE_BACKUP" "$STALE_TARGET"
+  curl -fsSL --max-time 5 "$PROM_URL/-/reload" >/dev/null 2>&1 || true
   rm -rf "$TMP"
 }
 trap cleanup EXIT
+
+# No point burning the sample window if the observer stack is not up: an
+# unreachable Prometheus is almost always "make bench-observe was never run".
+curl -fsS --max-time 5 "$PROM_URL/-/ready" >/dev/null 2>&1 \
+  || die "Prometheus is not answering on $PROM_URL — run: make bench-observe (or export BENCH_PROM_URL if it lives elsewhere)"
+
+# If a real leg for this distro ran earlier, its file_sd entry is still there and
+# now points at a stopped VM. Left alone, Prometheus keeps writing up=0 for it, the
+# average up over the window drops to ~0.5, and collect.sh rightly concludes the
+# window was blind. Move it aside for the duration and restore it at the end.
+if [ -f "$STALE_TARGET" ]; then
+  STALE_BACKUP="$TMP/$(basename "$STALE_TARGET").bak"
+  cp "$STALE_TARGET" "$STALE_BACKUP"
+  rm -f "$STALE_TARGET"
+  curl -fsSL --max-time 5 "$PROM_URL/-/reload" >/dev/null 2>&1 || true
+  log "selftest: set the real $NAME scrape target aside (restored on exit)"
+fi
 
 log "selftest: fake node_exporter for '$NAME' on :$PORT"
 python3 "$BENCH_DIR/observe/fake-exporter.py" --port "$PORT" --distro "$NAME" --seed 3 >/dev/null 2>&1 &
 pid=$!
 
 jq -n --arg t "${PROM_TARGET_HOST}:$PORT" --arg d "$NAME" \
-  '[{targets:[$t], labels:{distro:$d, hostname:$d, run_id:"selftest"}}]' > "$TARGET_FILE"
+  '[{targets:[$t], labels:{distro:$d, hostname:$d, run_id:"selftest", selftest:"true"}}]' > "$TARGET_FILE"
+curl -fsSL --max-time 5 "$PROM_URL/-/reload" >/dev/null 2>&1 || true
 
 # Let real samples accumulate for the whole window, then pretend the VM finished
 # provisioning long enough ago that the window is exactly the period we have data
@@ -70,18 +94,15 @@ jq -n --arg os ubuntu --argjson mem "${VM_MEMORY}" --argjson cpus "${VM_CPUS}" \
   '{distro:"'"$NAME"'", os:$os, boot:"disk", memory_mb:$mem, cpus:$cpus,
     installer_version:"selftest", running_kubelet:"v0.0.0-selftest", target_k8s_minor:"0.0"}' > "$STATE/$NAME/meta.json"
 
+# Keyed on the selftest label rather than the distro: even with the leg's target
+# file moved aside, a stale series can still carry distro="<name>", and watching
+# that would time out here for a reason that has nothing to do with the fake one.
 log "selftest: waiting for Prometheus to scrape $PROM_TARGET_HOST:$PORT"
-# Fail here rather than after the whole window: an unreachable Prometheus is
-# almost always "make bench-observe was never run", and waiting 120s for up=1 to
-# conclude that wastes the two minutes of samples just accumulated.
-curl -fsS --max-time 5 "$PROM_URL/-/ready" >/dev/null 2>&1 \
-  || die "Prometheus is not answering on $PROM_URL — run: make bench-observe (or export BENCH_PROM_URL if it lives elsewhere)"
-curl -fsSL --max-time 5 "$PROM_URL/-/reload" >/dev/null 2>&1 || true
 waited=0
 until [ "$(curl -fsSL --max-time 5 "$PROM_URL/api/v1/query" \
-             --data-urlencode 'query=up{distro="'"$NAME"'"}' 2>/dev/null \
+             --data-urlencode 'query=up{selftest="true",distro="'"$NAME"'"}' 2>/dev/null \
              | jq -r '.data.result[0].value[1] // empty')" = "1" ]; do
-  [ "$waited" -lt 120 ] || die "Prometheus never reported up=1 for $NAME — is 'make bench-observe' running? can the container reach the host? (BENCH_PROM_TARGET_HOST)"
+  [ "$waited" -lt 120 ] || die "Prometheus never reported up=1 for $NAME on :$PORT — is 'make bench-observe' running? can the container reach the host (BENCH_PROM_TARGET_HOST)? does something else already listen on :$PORT (BENCH_SELFTEST_PORT)?"
   sleep 5; waited=$((waited + 5))
 done
 log "selftest: scraped after ${waited}s"
@@ -150,5 +171,19 @@ log "selftest: cpu=$cpu% disk_size=$size disk_used=$used kernel=$(jq -r .kernel 
 
 echo
 "$BENCH_DIR/report.py" --results "$RESULTS" --baseline "$NAME"
+# Render every format here, not just text: a broken markdown or html template
+# should surface in a two-minute selftest rather than the first time someone tries
+# to paste the table into a blog post.
+for fmt in markdown html json; do
+  case "$fmt" in
+    markdown) "$BENCH_DIR/report.py" --results "$RESULTS" --baseline "$NAME" --format markdown \
+                | grep -q '^| distro' || die "selftest: markdown report has no header row" ;;
+    html)     "$BENCH_DIR/report.py" --results "$RESULTS" --baseline "$NAME" --format html \
+                | grep -q '<table' || die "selftest: html report has no table" ;;
+    json)     "$BENCH_DIR/report.py" --results "$RESULTS" --baseline "$NAME" --format json \
+                | python3 -m json.tool >/dev/null || die "selftest: json report is not valid JSON" ;;
+  esac
+done
+log "selftest: text, markdown, html and json all rendered"
 echo
 log "selftest passed — scrape path, queries and report are working"
