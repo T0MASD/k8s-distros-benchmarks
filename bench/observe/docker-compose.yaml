@@ -1,0 +1,53 @@
+# Prometheus + Grafana for the idle-window measurement, at the versions
+# resolved from versions.conf (never `latest` — see bench/README.md).
+# Start with `make bench-observe`, stop with `make bench-teardown`.
+#
+# Scraping goes through the same user-mode port forward as SSH: the guest's 9100
+# is published on the HOST's loopback, so targets are host.docker.internal:<port>
+# (written into ./targets/*.json by bench/provision.sh). If you run Prometheus
+# outside Docker, set BENCH_PROM_TARGET_HOST=127.0.0.1.
+# Prometheus polls the guest; nothing SSHes in during the idle window, which is
+# what the blog meant by "no remote access" — the collector is the only outside
+# traffic, and it is identical for every distro.
+services:
+  prometheus:
+    image: ${PROMETHEUS_IMAGE:-quay.io/prometheus/prometheus:latest}
+    container_name: immutable-bench-prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=30d
+      - --web.enable-lifecycle
+    ports:
+      - "9090:9090"
+    # The VM ports are forwarded on the host's loopback, so the targets are
+    # host.docker.internal:<port>. Without this mapping every target resolves to
+    # the container's own loopback and the scrape fails in silence.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./targets:/etc/prometheus/targets:ro
+      - prom-data:/prometheus
+    restart: unless-stopped
+
+  grafana:
+    image: ${GRAFANA_IMAGE:-grafana/grafana:latest}
+    container_name: immutable-bench-grafana
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_USERS_DEFAULT_THEME: dark
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+    depends_on:
+      - prometheus
+    restart: unless-stopped
+
+volumes:
+  prom-data:

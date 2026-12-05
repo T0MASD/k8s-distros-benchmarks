@@ -1,0 +1,244 @@
+{
+  "uid": "distro-compare",
+  "title": "Kubernetes distribution footprint comparison",
+  "tags": [
+    "bench",
+    "kubernetes",
+    "distro"
+  ],
+  "timezone": "utc",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "1m",
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "templating": {
+    "list": [
+      {
+        "name": "distro",
+        "label": "Distribution",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "bench-prom"
+        },
+        "definition": "label_values(node_uname_info, distro)",
+        "refresh": 2,
+        "includeAll": true,
+        "multi": true,
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        }
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Avg memory in use",
+      "description": "Total minus free/buffers/cache, averaged over the selected window. The blog's headline number.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "bench-prom"
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 5,
+        "x": 0,
+        "y": 0
+      },
+      "repeat": "distro",
+      "repeatDirection": "h",
+      "maxPerRow": 4,
+      "fieldConfig": {
+        "defaults": {
+          "unit": "decbytes",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "{{distro}}",
+          "expr": "avg_over_time(node_memory_MemTotal_bytes{distro=~\"$distro\"}[$__range]) - avg_over_time(node_memory_MemFree_bytes{distro=~\"$distro\"}[$__range]) - avg_over_time(node_memory_Buffers_bytes{distro=~\"$distro\"}[$__range]) - avg_over_time(node_memory_Cached_bytes{distro=~\"$distro\"}[$__range])"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Avg CPU busy %",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "bench-prom"
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 5,
+        "x": 5,
+        "y": 5
+      },
+      "repeat": "distro",
+      "repeatDirection": "h",
+      "maxPerRow": 4,
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 0,
+          "max": 100
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "{{distro}}",
+          "expr": "sum by (distro) (increase(node_cpu_seconds_total{distro=~\"$distro\", mode=~\"system|user\"}[$__range])) / sum by (distro) (increase(node_cpu_seconds_total{distro=~\"$distro\"}[$__range])) * 100"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Disk read+written over window",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "bench-prom"
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 5,
+        "x": 10,
+        "y": 10
+      },
+      "repeat": "distro",
+      "repeatDirection": "h",
+      "maxPerRow": 4,
+      "fieldConfig": {
+        "defaults": {
+          "unit": "decbytes"
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "{{distro}}",
+          "expr": "sum by (distro) (increase(node_disk_read_bytes_total{distro=~\"$distro\"}[$__range]) + increase(node_disk_written_bytes_total{distro=~\"$distro\"}[$__range]))"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Network sent+received over window",
+      "description": "Slurp user-mode networking, so compare distros against each other, not against another lab.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "bench-prom"
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 5,
+        "x": 15,
+        "y": 15
+      },
+      "repeat": "distro",
+      "repeatDirection": "h",
+      "maxPerRow": 4,
+      "fieldConfig": {
+        "defaults": {
+          "unit": "decbytes"
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "{{distro}}",
+          "expr": "sum by (distro) (increase(node_network_receive_bytes_total{distro=~\"$distro\", device!~\"lo|veth.*|cni.*|flannel.*|tap.*|cali.*|flannel.1|dummy\"}[$__range]) + increase(node_network_transmit_bytes_total{distro=~\"$distro\", device!~\"lo|veth.*|cni.*|flannel.*|tap.*|cali.*|flannel.1|dummy\"}[$__range]))"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "bargauge",
+      "title": "Installed footprint on disk",
+      "description": "Filesystem size across the mounts that hold the install, same allowlist as bench/collect.sh. Immutable bases report no / at all and keep state under /var, /oem or /system/state.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "bench-prom"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 20
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "decbytes",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "displayMode": "gradient",
+        "orientation": "horizontal",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "{{distro}}",
+          "expr": "sum by (distro) (node_filesystem_size_bytes{distro=~\"$distro\", mountpoint=~\"/|/var|/var/lib|/oem|/usr/local|/run/initramfs/cos-state|/system/state|/system/overlay|/sysroot|/boot|/boot/efi\", fstype!~\"tmpfs|overlay|squashfs|erofs|ramfs|devtmpfs|cgroup2?\"})"
+        }
+      ]
+    }
+  ]
+}

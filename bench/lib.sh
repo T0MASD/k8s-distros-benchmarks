@@ -1,0 +1,274 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# lib.sh — shared helpers for the benchmark harness. Source it, don't run it.
+#
+# Every bench/* script shares: the resolved versions, the distro registry, the
+# per-distro port allocation, SSH helpers, and the state directory layout.
+#
+#   bench/.state/<distro>/disk.qcow2     copy-on-write overlay over the golden
+#   bench/.state/<distro>/vm.pid         QEMU pid (from -pidfile)
+#   bench/.state/<distro>/serial.log     guest console, for post-mortems
+#   bench/.state/<distro>/ready          written when a cluster is measured-ready
+#   bench/.state/<distro>/meta.json      ports, images and versions for this run
+#
+# A run's artifacts live outside .state so they survive teardown:
+#   bench/results/<distro>-<runid>.json
+# ==============================================================================
+# shellcheck disable=SC2034
+set -euo pipefail
+
+BENCH_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="$(cd "$BENCH_DIR/.." && pwd)"
+STATE_DIR="${BENCH_STATE_DIR:-$ROOT_DIR/bench/.state}"
+RESULTS_DIR="${BENCH_RESULTS_DIR:-$ROOT_DIR/bench/results}"
+IMAGES_DIR="${BENCH_IMAGES_DIR:-$ROOT_DIR/images}"
+TARGETS_DIR="$BENCH_DIR/observe/targets"
+LOCK_FILE="$ROOT_DIR/versions.lock.json"
+ENV_FILE="$ROOT_DIR/versions.env"
+
+# The distros under test. Each runs on one OS base; all are multi-node-capable,
+# which is the blog's inclusion rule (no KinD/minikube/single-node-only builds).
+DISTROS=(kubeadm k3s k0s rke2 canonical talos kairos)
+
+# Port bases. Each distro gets its own block so any number of them can run
+# side by side — the old fixed 2222-2227 + 50000/6443 setup could not.
+SSH_PORT_BASE="${BENCH_SSH_PORT_BASE:-2230}"
+NODE_PORT_BASE="${BENCH_NODE_PORT_BASE:-9110}"
+API_PORT_BASE="${BENCH_API_PORT_BASE:-6450}"
+TALOS_API_PORT_BASE="${BENCH_TALOS_API_PORT_BASE:-50010}"
+
+# How Prometheus should reach a VM's forwarded node-exporter port. The forward
+# lives on the HOST's loopback, so a Prometheus running in a container must NOT
+# be pointed at 127.0.0.1 — that is its own loopback, and every target would
+# silently fail. host.docker.internal is mapped to the host gateway in
+# bench/observe/docker-compose.yaml. If you run Prometheus on the host instead
+# (nix prometheus, a static binary), set BENCH_PROM_TARGET_HOST=127.0.0.1.
+PROM_TARGET_HOST="${BENCH_PROM_TARGET_HOST:-host.docker.internal}"
+
+# Measurement defaults; override with env or the flags in bench/run.sh.
+SETTLE_MINUTES="${BENCH_SETTLE:-10}"   # let the install quiesce before T0
+IDLE_MINUTES="${BENCH_IDLE:-60}"       # the window being measured, per the blog
+SSH_USER_UBUNTU=ubuntu
+SSH_USER_TALOS=root
+SSH_USER_KAIROS=kairos
+
+# ---------------------------------------------------------------------------
+# output
+# ---------------------------------------------------------------------------
+log()  { printf '[%s] %s\n' "$(date +%H:%M:%S)" "$*"; }
+warn() { printf '[%s] warn: %s\n' "$(date +%H:%M:%S)" "$*" >&2; }
+die()  { printf '[%s] error: %s\n' "$(date +%H:%M:%S)" "$*" >&2; exit 1; }
+
+need_cmd() {
+  local c
+  for c in "$@"; do
+    command -v "$c" >/dev/null 2>&1 || die "missing required command: $c"
+  done
+}
+
+# ---------------------------------------------------------------------------
+# versions
+# ---------------------------------------------------------------------------
+require_versions() {
+  [ -f "$ROOT_DIR/versions.conf" ] || die "versions.conf missing"
+  [ -f "$ENV_FILE" ] || die "versions.env missing — run: make versions-refresh"
+  [ -f "$LOCK_FILE" ] || die "versions.lock.json missing — run: make versions-refresh"
+  # versions.conf carries intent + VM shape (memory/cpus/disk), versions.env the
+  # resolved artifact versions; the generated file wins on collisions.
+  # shellcheck source=/dev/null
+  . "$ROOT_DIR/versions.conf"
+  # shellcheck source=/dev/null
+  . "$ENV_FILE"
+}
+
+# lock_get KEY -> resolved version string
+lock_get() {
+  jq -r --arg k "$1" '.values[$k].value // empty' "$LOCK_FILE" 2>/dev/null
+}
+
+require_kvm() {
+  [ -e /dev/kvm ] || die "/dev/kvm not present — the whole comparison collapses if QEMU silently falls back to TCG emulation, which inflates CPU usage by an order of magnitude"
+  [ -r /dev/kvm ] && [ -w /dev/kvm ] || die "/dev/kvm is not readable/writable for $(id -un) — add yourself to the kvm group"
+}
+
+# ---------------------------------------------------------------------------
+# distro registry
+# ---------------------------------------------------------------------------
+distro_index() {
+  local d want="$1" i=0
+  for d in "${DISTROS[@]}"; do
+    [ "$d" = "$want" ] && { printf '%s' "$i"; return 0; }
+    i=$((i + 1))
+  done
+  return 1
+}
+
+valid_distro() { distro_index "$1" >/dev/null; }
+
+# OS base each distro is measured on. Ubuntu is the common substrate for the
+# non-Talos distros, exactly as in the blog, so OS differences do not leak into
+# the comparison except where the distro IS the OS (Talos, Kairos).
+distro_os() {
+  case "$1" in
+    kubeadm|k3s|k0s|rke2|canonical) printf 'ubuntu' ;;
+    talos)  printf 'talos' ;;
+    kairos) printf 'kairos' ;;
+    *) return 1 ;;
+  esac
+}
+
+distro_ssh_user() {
+  case "$(distro_os "$1")" in
+    ubuntu) printf '%s' "$SSH_USER_UBUNTU" ;;
+    talos)  printf '%s' "$SSH_USER_TALOS" ;;
+    kairos) printf '%s' "$SSH_USER_KAIROS" ;;
+  esac
+}
+
+# ---------------------------------------------------------------------------
+# ports
+# ---------------------------------------------------------------------------
+distro_port() { # distro ssh|node|api|talos
+  local d="$1" role="$2" idx base
+  idx="$(distro_index "$d")" || die "unknown distro: $d"
+  case "$role" in
+    ssh)   base=$SSH_PORT_BASE ;;
+    node)  base=$NODE_PORT_BASE ;;
+    api)   base=$API_PORT_BASE ;;
+    talos) base=$TALOS_API_PORT_BASE ;;
+    *) die "unknown port role: $role" ;;
+  esac
+  printf '%s' "$((base + idx))"
+}
+
+# ---------------------------------------------------------------------------
+# golden images
+# ---------------------------------------------------------------------------
+# One immutable base per OS, downloaded once; every measured VM boots from its
+# own throwaway overlay. That is what makes runs repeatable, and it is why the
+# old "-snapshot" targets could not be used for measurement — an installed
+# cluster vanished with the VM, so the install landed inside the measured window.
+base_image() {
+  case "$1" in
+    ubuntu) printf '%s/ubuntu-%s.img' "$IMAGES_DIR" "$(lock_get UBUNTU_SERIES)" ;;
+    fcos)   printf '%s/fcos-%s.qcow2' "$IMAGES_DIR" "$(lock_get FCOS_VERSION)" ;;
+    microos) printf '%s/microos-%s.qcow2' "$IMAGES_DIR" "$(lock_get MICROOS_VERSION)" ;;
+    flatcar) printf '%s/flatcar-%s.iso' "$IMAGES_DIR" "$(lock_get FLATCAR_VERSION)" ;;
+    talos)  printf '%s/talos-%s-metal.iso' "$IMAGES_DIR" "$(lock_get TALOS_VERSION)" ;;
+    kairos) printf '%s/%s' "$IMAGES_DIR" "$(lock_get KAIROS_ISO_NAME)" ;;
+    *) return 1 ;;
+  esac
+}
+
+require_base_image() {
+  local os="$1" img
+  img="$(base_image "$os")" || die "unknown OS: $os"
+  [ -s "$img" ] || die "missing base image $img — run: make bench-images"
+  printf '%s' "$img"
+}
+
+# ---------------------------------------------------------------------------
+# state
+# ---------------------------------------------------------------------------
+state_dir() { printf '%s/%s' "$STATE_DIR" "$1"; }
+
+vm_pid() {
+  local d="$1" pf
+  pf="$(state_dir "$d")/vm.pid"
+  [ -f "$pf" ] || return 1
+  local pid; pid="$(cat "$pf" 2>/dev/null)"
+  [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null || return 1
+  printf '%s' "$pid"
+}
+
+vm_running() { vm_pid "$1" >/dev/null 2>&1; }
+
+ensure_state_dir() {
+  local d; d="$(state_dir "$1")"
+  mkdir -p "$d"
+  printf '%s' "$d"
+}
+
+# record_meta distro json — merge into <state>/meta.json
+record_meta() {
+  local d="$1" frag="$2" f
+  f="$(state_dir "$d")/meta.json"
+  [ -f "$f" ] || echo '{}' > "$f"
+  jq -s '.[0] * .[1]' "$f" <(printf '%s' "$frag") > "$f.tmp" && mv "$f.tmp" "$f"
+}
+
+meta_get() {
+  local d="$1" key="$2" f
+  f="$(state_dir "$d")/meta.json"
+  [ -f "$f" ] || return 1
+  jq -r --arg k "$key" '.[$k] // empty' "$f"
+}
+
+# ---------------------------------------------------------------------------
+# ssh
+# ---------------------------------------------------------------------------
+_ssh_opts() {
+  printf '%s\n' -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+                -o LogLevel=ERROR -o ConnectTimeout=10 -o BatchMode=yes \
+                -i "${BENCH_SSH_KEY:-$HOME/.ssh/id_rsa}"
+}
+
+vm_ssh() { # distro command...
+  local d="$1"; shift
+  local port user
+  port="$(distro_port "$d" ssh)"
+  user="$(distro_ssh_user "$d")"
+  # shellcheck disable=SC2046
+  ssh $(_ssh_opts) -p "$port" "$user@127.0.0.1" "$@"
+}
+
+vm_scp() { # distro src dest
+  local d="$1" src="$2" dest="$3"
+  local port user
+  port="$(distro_port "$d" ssh)"
+  user="$(distro_ssh_user "$d")"
+  # shellcheck disable=SC2046
+  scp $(_ssh_opts) -P "$port" -q "$src" "$user@127.0.0.1:$dest"
+}
+
+ssh_ready() { vm_ssh "$1" true >/dev/null 2>&1; }
+
+wait_for_ssh() { # distro [timeout_seconds]
+  local d="$1" timeout="${2:-300}" waited=0
+  while [ "$waited" -lt "$timeout" ]; do
+    ssh_ready "$d" && { log "$d: ssh up on :$(distro_port "$d" ssh) after ${waited}s"; return 0; }
+    vm_running "$d" || { warn "$d: QEMU exited while waiting for ssh — bench/vm.sh logs $d"; return 1; }
+    sleep 5; waited=$((waited + 5))
+  done
+  warn "$d: ssh not up after ${timeout}s — bench/vm.sh logs $d"
+  return 1
+}
+
+# rootish sudo wrapper: Ubuntu needs sudo, Talos/Kairos are already privileged
+vm_run() { # distro command...
+  local d="$1"; shift
+  case "$(distro_os "$d")" in
+    ubuntu) vm_ssh "$d" "sudo -n bash -c $(printf '%q' "$*")" ;;
+    *)      vm_ssh "$d" "bash -c $(printf '%q' "$*")" ;;
+  esac
+}
+
+# push_file distro local remote — scp then chown to the login user
+push_file() {
+  local d="$1" local_file="$2" remote="$3" user tmp
+  user="$(distro_ssh_user "$d")"
+  tmp="/tmp/$(basename "$local_file")"
+  vm_scp "$d" "$local_file" "$tmp"
+  case "$(distro_os "$d")" in
+    ubuntu) vm_run "$d" "install -m 0644 -o $user -g $user $tmp ${remote#$HOME/}" ;;
+    *) vm_run "$d" "install -m 0644 $tmp '$remote'" ;;
+  esac
+}
+
+# ---------------------------------------------------------------------------
+# misc
+# ---------------------------------------------------------------------------
+runid() { printf '%s' "$(date -u +%Y%m%d-%H%M%S)"; }
+
+# human-readable duration for logs
+dur() { local s="$1"; printf '%dm%02ds' "$((s / 60))" "$((s % 60))"; }

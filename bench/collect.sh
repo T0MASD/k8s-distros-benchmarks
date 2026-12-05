@@ -1,0 +1,194 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# collect.sh — pull the five blog metrics out of Prometheus for one distro's
+# idle window and write bench/results/<distro>-<runid>.json.
+#
+#   bench/collect.sh k3s                       # window from its ready marker
+#   bench/collect.sh k3s --window 60           # explicit length, ends at now
+#   bench/collect.sh k3s --from 2026-12-04T13:00:00Z --to 2026-12-04T14:00:00Z
+#
+# The window is taken from the ready marker, so it starts after provisioning and
+# the settle period. Nothing here SSHes into the VM: the numbers come from
+# Prometheus only, exactly like the blog's node_exporter + Grafana setup.
+# ==============================================================================
+set -euo pipefail
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
+
+require_versions
+need_cmd curl jq python3
+
+PROM_URL="${BENCH_PROM_URL:-http://127.0.0.1:9090}"
+DISTRO="" WINDOW="" FROM="" TO="" OUT=""
+
+usage() { awk 'NR>2{ if ($0 !~ /^#/) exit; sub(/^# ?/, ""); print }' "${BASH_SOURCE[0]}"; exit 2; }
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --window) WINDOW="$2"; shift ;;
+    --from) FROM="$2"; shift ;;
+    --to) TO="$2"; shift ;;
+    --out) OUT="$2"; shift ;;
+    --prom) PROM_URL="$2"; shift ;;
+    -h|--help) usage ;;
+    -*) usage ;;
+    *) DISTRO="$1" ;;
+  esac
+  shift
+done
+valid_distro "$DISTRO" || usage
+
+state="$(state_dir "$DISTRO")"
+[ -f "$state/ready" ] || die "$DISTRO has no ready marker — run: bench/provision.sh $DISTRO"
+
+# ---------------------------------------------------------------------------
+# window
+# ---------------------------------------------------------------------------
+to_epoch() { python3 -c 'import sys,time,datetime;d=sys.argv[1];print(int(datetime.datetime.fromisoformat(d.replace("Z","+00:00")).timestamp()))' "$1"; }
+to_iso()   { python3 -c 'import datetime,sys;print(datetime.datetime.fromtimestamp(int(sys.argv[1]),datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))' "$1"; }
+
+READY_AT="$(jq -r .ready_at "$state/ready")"
+RUN_ID="$(jq -r .run_id "$state/ready")"
+SETTLE="$(jq -r .settle_minutes "$state/ready")"
+IDLE="$(jq -r .idle_minutes "$state/ready")"
+
+# Three ways to say what to measure. --window N means "the last N minutes, ending
+# now" (that is what it reads like, and what a spot check needs); --from/--to are
+# exact; with neither, the window is the one provision.sh planned: settle after
+# the ready marker, then the idle length. Deriving --window from the ready marker
+# instead would happily query the future and report "no data".
+if [ -n "$TO" ]; then
+  end="$(to_epoch "$TO")"
+elif [ -n "$WINDOW" ]; then
+  end="$(date +%s)"
+else
+  end=$(( $(to_epoch "$READY_AT") + SETTLE * 60 + IDLE * 60 ))
+fi
+
+if [ -n "$FROM" ]; then
+  start="$(to_epoch "$FROM")"
+elif [ -n "$WINDOW" ]; then
+  start=$(( end - WINDOW * 60 ))
+else
+  start=$(( $(to_epoch "$READY_AT") + SETTLE * 60 ))
+fi
+
+mins=$(( (end - start) / 60 ))
+now="$(date +%s)"
+if [ "$end" -gt "$now" ]; then
+  die "$DISTRO: that window ends in $(( end - now ))s — the idle period has not finished yet, and averaging the future returns nothing. Wait for it, or pass --window N to measure the last N minutes."
+fi
+[ "$mins" -ge "${BENCH_MIN_WINDOW:-5}" ] || die "window is only ${mins}m — too short for a stable average (BENCH_MIN_WINDOW to override)"
+
+log "$DISTRO: collecting $(to_iso "$start") .. $(to_iso "$end") (${mins}m)"
+
+# ---------------------------------------------------------------------------
+# queries — same expressions as the Grafana dashboard and the blog's panels
+# ---------------------------------------------------------------------------
+W="${mins}m"
+q() { # name expr -> "name<TAB>value"
+  local name="$1" expr="$2" resp val
+  resp="$(curl -fsSL --max-time 60 -X POST --data-urlencode "query=$expr" --data "time=$end" \
+            "$PROM_URL/api/v1/query" 2>/dev/null || true)"
+  val="$(printf '%s' "$resp" | jq -r '.data.result[0].value[1] // empty' 2>/dev/null || true)"
+  if [ -z "$val" ] || [ "$val" = "NaN" ]; then
+    printf '%s\t%s\n' "$name" "null"
+    warn "$DISTRO: no data for $name — was node-exporter up during the window?"
+  else
+    printf '%s\t%s\n' "$name" "$val"
+  fi
+}
+
+NET_DEV='device!~"lo|veth.*|cni.*|flannel.*|tap.*|cali.*|flannel.1|dummy"'
+# "Disk usage" in the blog means the filesystems the install actually lives on,
+# and that is where immutable bases bite: Talos has no `/` series at all (its root
+# is a read-only image) and keeps everything writable under /var and /system/
+# state; Kairos/COS puts state on /oem and /run/initramfs/cos-state, and sums to
+# a nonsense 124 GB for a 6.4 GB install if you pick the wrong mounts — which is
+# exactly what the blog caught. So: an explicit list of the mounts that hold an
+# install, with pseudo-filesystems excluded. tmpfs/overlay would count RAM, and
+# the read-only root image would bill every distro its compressed OS size instead
+# of what the cluster actually uses. Keep this identical to the disk panels in
+# observe/grafana/dashboards/distro-comparison.json.
+FS_MOUNTS='mountpoint=~"/|/var|/var/lib|/oem|/usr/local|/run/initramfs/cos-state|/system/state|/system/overlay|/sysroot|/boot|/boot/efi", fstype!~"tmpfs|overlay|squashfs|erofs|ramfs|devtmpfs|cgroup2?"'
+
+results_file="$RESULTS_DIR/$DISTRO-$RUN_ID.json"
+[ -n "$OUT" ] && results_file="$OUT"
+mkdir -p "$(dirname "$results_file")"
+
+{
+  q mem_bytes          "avg_over_time(node_memory_MemTotal_bytes{distro=\"$DISTRO\"}[$W]) - avg_over_time(node_memory_MemFree_bytes{distro=\"$DISTRO\"}[$W]) - avg_over_time(node_memory_Buffers_bytes{distro=\"$DISTRO\"}[$W]) - avg_over_time(node_memory_Cached_bytes{distro=\"$DISTRO\"}[$W])"
+  q cpu_percent        "sum(increase(node_cpu_seconds_total{distro=\"$DISTRO\", mode=~\"system|user\"}[$W])) / sum(increase(node_cpu_seconds_total{distro=\"$DISTRO\"}[$W])) * 100"
+  q disk_io_bytes      "sum(increase(node_disk_read_bytes_total{distro=\"$DISTRO\"}[$W])) + sum(increase(node_disk_written_bytes_total{distro=\"$DISTRO\"}[$W]))"
+  q net_bytes          "sum(increase(node_network_receive_bytes_total{distro=\"$DISTRO\", $NET_DEV}[$W])) + sum(increase(node_network_transmit_bytes_total{distro=\"$DISTRO\", $NET_DEV}[$W]))"
+  q disk_size_bytes    "sum(node_filesystem_size_bytes{distro=\"$DISTRO\", $FS_MOUNTS})"
+  q disk_used_bytes    "sum(node_filesystem_size_bytes{distro=\"$DISTRO\", $FS_MOUNTS} - node_filesystem_avail_bytes{distro=\"$DISTRO\", $FS_MOUNTS})"
+  q load1_avg          "avg_over_time(node_load1{distro=\"$DISTRO\"}[$W])"
+  # boot time, not uptime: if the node rebooted inside the window the minimum and
+  # maximum differ, and an average that spans a reboot is not an idle measurement
+  q boot_time_min      "min_over_time(node_boot_time_seconds{distro=\"$DISTRO\"}[$W])"
+  q boot_time_max      "max_over_time(node_boot_time_seconds{distro=\"$DISTRO\"}[$W])"
+  q scrape_coverage    "avg_over_time(up{distro=\"$DISTRO\"}[$W])"
+  q scrape_samples     "count_over_time(up{distro=\"$DISTRO\"}[$W])"
+} > "$state/metrics.tsv"
+
+metrics_tsv="$state/metrics.tsv"
+metrics_json="$state/metrics.json"
+jq -Rn '[inputs | select(length > 0) | split("\t") as $f
+         | {($f[0]): ($f[1] | if . == "null" then null else (tonumber? // .) end)}]
+         | add // {}' "$metrics_tsv" > "$metrics_json"
+
+# kernel comes back as a label, not a number. Note the field is `.metric` in an
+# instant query's result — `.labels` is empty and would silently yield nothing.
+kernel="$(curl -fsSL --max-time 30 --data-urlencode 'query=node_uname_info{distro="'"$DISTRO"'"}' --data "time=$end" \
+          "$PROM_URL/api/v1/query" 2>/dev/null | jq -r '.data.result[0].metric.release // empty')"
+
+coverage="$(awk -F'\t' '$1=="scrape_coverage"{print $2}' "$metrics_tsv")"
+case "${coverage:-}" in
+  ""|null) die "$DISTRO: Prometheus never saw node-exporter during the window — check 'make bench-observe' and $(state_dir "$DISTRO")/serial.log" ;;
+esac
+awk -v c="${coverage:-0}" 'BEGIN{ exit !(c+0 >= 0.95) }' || warn "$DISTRO: only $(printf '%.0f' "$(awk -v c="$coverage" 'BEGIN{print c*100}')")% of scrapes succeeded during the window — averages are over a partly blind period"
+
+jq -n \
+  --arg distro "$DISTRO" --arg run_id "$RUN_ID" \
+  --arg start "$(to_iso "$start")" --arg end "$(to_iso "$end")" --argjson minutes "$mins" \
+  --argjson end_epoch "$end" \
+  --slurpfile m "$metrics_json" \
+  --slurpfile meta "$state/meta.json" \
+  --slurpfile lock "$LOCK_FILE" \
+  --arg kernel "$kernel" \
+  '{
+     distro: $distro,
+     run_id: $run_id,
+     window: {start: $start, end: $end, minutes: $minutes},
+     metrics: $m[0],
+     kernel: $kernel,
+     continuity: {
+       up_coverage: $m[0].scrape_coverage,
+       samples: $m[0].scrape_samples,
+       boot_time_min: $m[0].boot_time_min,
+       boot_time_max: $m[0].boot_time_max,
+       rebooted: ($m[0].boot_time_min != null and $m[0].boot_time_max != null
+                  and $m[0].boot_time_min != $m[0].boot_time_max),
+       uptime_seconds: ($end_epoch - $m[0].boot_time_min)
+     },
+     vm: {memory_mb: $meta[0].memory_mb, cpus: $meta[0].cpus, boot: $meta[0].boot},
+     versions: {
+       kubernetes: ($meta[0].running_kubelet // null),
+       installer: ($meta[0].installer_version // null),
+       target_minor: ($meta[0].target_k8s_minor // null),
+       os: ($meta[0].os // null),
+       resolved: {
+         talos: $lock[0].values.TALOS_VERSION.value,
+         k3s: $lock[0].values.K3S_VERSION.value,
+         k0s: $lock[0].values.K0S_VERSION.value,
+         rke2: $lock[0].values.RKE2_VERSION.value,
+         canonical: $lock[0].values.CANONICAL_K8S_CHANNEL.value,
+         kairos: $lock[0].values.KAIROS_VERSION.value,
+         ubuntu: $lock[0].values.UBUNTU_IMAGE_VERSION.value,
+         node_exporter: $lock[0].values.NODE_EXPORTER_VERSION.value
+       }
+     },
+     collected_at: now | todate
+   }' > "$results_file"
+
+log "$DISTRO: wrote $results_file"
+printf '%s\n' "$results_file"

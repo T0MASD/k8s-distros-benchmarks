@@ -1,0 +1,84 @@
+# The exporter is measured, not measured-with, so it must be byte-identical on
+# every distro: same manifest, same image, same node. It lives in its own
+# namespace rather than `default` because Talos enforces Pod Security Admission
+# "baseline" there, which rejects hostNetwork/hostPID/hostPath/hostPort outright
+# — and silently, since the DaemonSet controller only reports FailedCreate in
+# events while the DaemonSet itself looks healthy. One privileged namespace,
+# created by this same manifest on all seven distros, keeps the collector fair
+# without touching any distro's own policy.
+#
+# No priorityClassName: it is not needed to be scheduled (the tolerations are),
+# and depending on a cluster-scoped object that each distro ships differently
+# would make the collector's behaviour distro-dependent.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: bench-monitoring
+  labels:
+    app.kubernetes.io/name: node-exporter
+    pod-security.kubernetes.io/enforce: privileged
+    pod-security.kubernetes.io/audit: privileged
+    pod-security.kubernetes.io/warn: privileged
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: node-exporter
+  namespace: bench-monitoring
+  labels:
+    app: node-exporter
+    app.kubernetes.io/name: node-exporter
+spec:
+  selector:
+    matchLabels:
+      app: node-exporter
+  template:
+    metadata:
+      labels:
+        app: node-exporter
+    spec:
+      # Same manifest, same version, on every distribution — the collector has
+      # to be the constant while the distro is the variable.
+      hostNetwork: true
+      hostPID: true
+      tolerations:
+        - operator: Exists
+      priorityClassName: system-node-critical
+      containers:
+        - name: node-exporter
+          image: __NODE_EXPORTER_IMAGE__
+          args:
+            - --path.procfs=/host/proc
+            - --path.sysfs=/host/sys
+            - --path.rootfs=/host/root
+            - --web.listen-address=:9100
+            - --collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc|var/lib/docker)($$|/)
+          ports:
+            - name: metrics
+              containerPort: 9100
+              hostPort: 9100
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+          volumeMounts:
+            - name: proc
+              mountPath: /host/proc
+              readOnly: true
+            - name: sys
+              mountPath: /host/sys
+              readOnly: true
+            - name: root
+              mountPath: /host/root
+              readOnly: true
+              mountPropagation: HostToContainer
+      volumes:
+        - name: proc
+          hostPath:
+            path: /proc
+        - name: sys
+          hostPath:
+            path: /sys
+        - name: root
+          hostPath:
+            path: /

@@ -1,0 +1,26 @@
+# Generated scrape targets live in ./targets (one JSON per distro, written by
+# bench/provision.sh). file_sd reloads them without restarting Prometheus, so a
+# run can bring distros up in any order.
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  external_labels:
+    lab: immutable-linux
+
+scrape_configs:
+  - job_name: node-exporter
+    scrape_interval: 15s
+    metric_relabel_configs:
+      # the collector's own bookkeeping is not part of any distro's footprint
+      - source_labels: [__name__]
+        regex: 'node_(exporter_build_info|scrape_.*|collector_.*).*'
+        action: drop
+      # Container-storage bind mounts show up as separate mountpoints while
+      # living on the same filesystem as /, so counting them would bill the same
+      # bytes twice. Each distro's real footprint is still measured, under /.
+      - source_labels: [mountpoint]
+        regex: '/var/lib/(docker|rancher/k3s/containerd|k0s/containerd|rke2/containerd).*'
+        action: drop
+    file_sd_configs:
+      - files: ['/etc/prometheus/targets/*.json']
+        refresh_interval: 15s

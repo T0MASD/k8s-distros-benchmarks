@@ -1,0 +1,49 @@
+# Downloaded base images and per-run VM state — these are rebuildable, and they
+# are tens of GB. Never commit them.
+images/
+bench/.state/
+bench/results/
+bench/observe/targets/
+
+# Generated from versions.conf by bench/resolve-versions.sh. Commit versions.conf,
+# not these; `make versions-refresh` recreates them.
+versions.env
+versions.lock.json
+
+# QEMU / installer artifacts
+*.qcow2
+*.qcow2.xz
+*.iso
+*.img
+*.img.part
+*.part
+*/out/
+nixos/build/result
+*/seed/
+*/config/config.ign
+
+# Python
+__pycache__/
+*.pyc
+
+# Local overrides
+.env
+*.local
+
+# ---------------------------------------------------------------------------
+# The author's original QEMU lab: the manual per-distro targets in the Makefile
+# (flatcar-*, fcos-*, kairos-*, nix-*, talos-*, microos-*). Not part of this
+# benchmark. Those directories carry Ignition/cloud-init seeds with a personal
+# SSH public key and machine-specific values, so they stay local; LAB.md is the
+# same material as prose. Delete these lines to publish the lab as well — the
+# benchmark does not read any of it.
+# ---------------------------------------------------------------------------
+fedora-coreos/
+flatcar/
+kairos/
+microos/
+nix/
+nixos/
+talos/
+LAB.md
+*/vm.pid

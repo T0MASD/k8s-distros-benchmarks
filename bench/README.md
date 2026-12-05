@@ -1,0 +1,233 @@
+# Which Kubernetes distribution uses the fewest resources?
+
+An automated re-run of the method in [Which Kubernetes is the
+smallest?](https://www.siderolabs.com/blog/which-kubernetes-is-the-smallest):
+identical VMs, one Kubernetes version, each distro installed from factory state,
+then left idle for an hour and measured with `node_exporter` scraped by
+Prometheus.
+
+```
+distro     kubernetes   memory        cpu       disk i/o      network       disk used
+kubeadm    v1.37.3      1.1 GiB       1.83%     1.2 GiB       480 MiB       8.1 GiB
+talos      v1.37.3      1.0 GiB (-6%) 1.9% (+4%) 620 MiB (-48%) ...
+```
+
+## What is measured
+
+Five metrics, averaged or totalled over the idle window, exactly as the blog did:
+
+| Metric | PromQL source |
+|---|---|
+| Memory in use | `MemTotal − MemFree − Buffers − Cached`, averaged |
+| CPU busy | `increase(node_cpu_seconds_total{mode=~"system\|user"}) / increase(all) × 100` |
+| Disk I/O | `increase(read_bytes) + increase(written_bytes)` |
+| Network I/O | `increase(receive) + increase(transmit)`, virtual interfaces excluded |
+| Disk usage | filesystem size across the mounts that hold the install |
+
+Plus continuity checks the blog could not make: `up` coverage over the window,
+and a boot-time sample so a reboot during measurement is visible.
+
+**Inclusion rule (same as the blog):** only distros that can grow to a real
+cluster — control plane and etcd on the node, worker nodes possible. Single-node
+builds (KinD, minikube, k3s-with-sqlite, KubeSolo) are excluded because they make
+different trade-offs; k3s is run with `--cluster-init` for embedded etcd for
+that reason.
+
+| Distro | Runs on | Kubernetes version source |
+|---|---|---|
+| `kubeadm` (baseline) | Ubuntu 24.04 | `pkgs.k8s.io` pool for `K8S_MINOR` |
+| `talos` | Talos Linux | `machine.kubelet.image` in the machine config |
+| `k3s` | Ubuntu 24.04 | `INSTALL_K3S_VERSION`, embedded etcd |
+| `k0s` | Ubuntu 24.04 | `K0S_VERSION`, `k0s install controller --single` |
+| `rke2` | Ubuntu 24.04 | `INSTALL_RKE2_VERSION`, standalone etcd |
+| `canonical` | Ubuntu 24.04 | `k8s` snap channel `$(K8S_MINOR)/stable` |
+| `kairos` | Kairos (immutable Ubuntu + bundled k3s) | fixed by the ISO chosen at resolve time |
+
+## Running it
+
+```bash
+make deps                      # is the host ready?
+make versions-refresh          # resolve every version from versions.conf
+make bench-observe             # Prometheus :9090, Grafana :3000
+make bench-images              # golden base images into images/
+
+make bench-provision DISTRO=k3s   # one distro, start to measured-ready
+make bench-status                 # what is running
+make bench-report                 # the table
+make bench-selftest               # metrics path with no VMs (~3 min) — run this first
+
+make bench-quick                  # 5m settle + 15m idle — proves the plumbing
+make bench-suite                  # the real thing: 10m settle + 60m idle x 7 distros
+```
+
+`bench-selftest` is worth running before anything expensive: it serves a synthetic
+`node_exporter`, registers it as a scrape target, waits for Prometheus to actually
+scrape it, collects over a real window and prints the report — so a broken query,
+a wrong port or an unreachable container shows up in three minutes instead of
+after a nine-hour suite.
+
+A full sequential suite is roughly 9–10 hours (provisioning plus a measured hour
+per distro); `--quick` is around 3–4. Use
+`bench/run.sh --distros=kubeadm,talos` for a slice, or
+`--parallel` to idle them together — but only if the host really has
+`distros × VM_CPUS` vCPU and `distros × VM_MEMORY` MB free, otherwise host
+contention becomes what you are measuring.
+
+Results land in `bench/results/<distro>-<runid>.json`; `bench/report.py` renders
+text / `--format markdown` / `--format html` / `--format json`, with
+`--baseline kubeadm` (or `--baseline talos`).
+
+## Versions
+
+One file: [`../versions.conf`](../versions.conf). Channels and pins only, no
+URLs and no hardcoded tags anywhere else in the repo.
+
+```bash
+make versions           # what is resolved, and whether it came from upstream or a pin
+make versions-refresh   # re-query every upstream
+make versions-check     # fail if anything moved since the lock (run this before a suite)
+```
+
+`bench/resolve-versions.sh` writes `versions.env` (make **and** shell syntax, so
+the Makefile and the scripts share one file) and `versions.lock.json` (provenance
+per value: `resolved live`, `pinned in versions.conf`, or `cached`). Set any
+value to an exact version instead of `auto` to freeze a run — pinned values are
+used verbatim and never queried, which is how you re-measure last month's numbers.
+
+Rolling images (Ubuntu cloud, MicroOS Tumbleweed) have no version to pin, so
+their identity is the build date plus the sha256 actually downloaded, recorded in
+the lock. Kairos pins whatever Kubernetes is baked into the ISO it selects, and
+the harness reads that version back out of the asset name rather than assuming
+parity; if a distro ends up on a different minor than `K8S_MINOR`, the run warns
+and the report shows the version each node actually ran.
+
+The instruments are pinned by the same mechanism: `PROMETHEUS_VERSION`,
+`GRAFANA_VERSION` and `NODE_EXPORTER_VERSION` resolve to concrete tags, so
+Prometheus is never `latest` moving underneath the comparison. If an upstream is
+unreachable, the resolver falls back to the cached lock, then to a documented
+default, and the table labels which one was used.
+
+## Why the harness is separate from `make <distro>-start`
+
+The interactive targets are fine for poking at an OS and were kept, but four
+properties of them make them unusable for measurement:
+
+* **TCG fallback.** They pass `accel=kvm:tcg`. If KVM is unavailable QEMU
+  silently emulates the CPU, and the CPU column becomes fiction. `bench/vm.sh`
+  asserts `/dev/kvm` and uses `accel=kvm` with no fallback, so it fails loudly.
+* **Foreground, no pidfile.** `-nographic -serial mon:stdio` blocks on a human.
+  A script cannot start, wait, measure and stop it. `vm.sh` detaches with
+  `-daemonize -pidfile`, keeps the serial log for post-mortems, and only ever
+  kills the pid its own pidfile points at.
+* **`-snapshot` throws away the install.** With snapshots, the cluster can only
+  exist in the same session as the measurement, so the install lands inside the
+  idle window. Here every VM boots from its own overlay of a golden image, and
+  the measured window starts from a `ready` marker written *after* provisioning
+  plus a settle period.
+* **Fixed ports.** 2222–2227 plus Talos grabbing 50000/6443 means only one of
+  anything at a time. Each distro now owns a port block (SSH `2230+i`,
+  node-exporter `9110+i`, API `6450+i`, Talos API `50000+i`).
+
+Two outright bugs were fixed on the way, both in the pre-existing manual lab
+targets that still live in the Makefile: `microos-start` created a copy-on-write
+overlay and then booted the *base* image with `-snapshot`, so MicroOS always
+reverted to factory (and opened a VNC display the other targets do not); and
+`flatcar-start` delegated to upstream's own launch script, which hardcodes `-smp`
+to the **host's** CPU count — Flatcar would have been measured on a different
+machine than everyone else. Those targets are inert in a fresh clone (see
+[../README.md](../README.md)), but the shape they use comes from the same
+`versions.conf`, so the two can never disagree.
+
+## Fairness rules baked in
+
+* One Kubernetes minor version for all seven (`K8S_MINOR`); every VM is
+  `VM_CPUS`/`VM_MEMORY`/`VM_DISK`, identical in the manual targets too.
+* The same `node_exporter` DaemonSet manifest and version on every distro
+  (`bench/observe/node-exporter.yaml`), ready before the window opens — if the
+  exporter is not ready, `collect.sh` refuses to produce a row.
+* Ubuntu base disables `unattended-upgrades`, the `apt-daily*` timers and
+  `motd-news`, and removes the swapfile. Those fire on their own and would show
+  up as CPU/disk/memory on one row only. `provision.sh` verifies they stayed off
+  and warns if not.
+* `kubeadm` gets its control-plane taint removed, otherwise `node_exporter`
+  cannot schedule on the only node and the baseline row comes back empty.
+* Nothing SSHes into a VM during the idle window. The scrape is the only
+  outside traffic, and it is identical for every distro.
+* Defaults are kept, as in the blog — no `--disable=traefik`, no tuning. The one
+  deliberate deviation is Talos's local dashboard disabled, which Sidero note in
+  their own run. Since Talos 1.14 kernel arguments belong to the *installer
+  image*, not the machine config, so the harness asks [Image
+  Factory](https://factory.talos.dev) for a schematic carrying
+  `console=ttyS0,talos.dashboard.disabled=1` and installs from
+  `factory.talos.dev/installer/<schematic>:$(TALOS_VERSION)` — the same pinned
+  Talos, with the two arguments the blog's run had. It also means an unbootable
+  Talos node is diagnosable: those args put the console on the serial log.
+
+## Known limits (read before publishing numbers)
+
+* **Network numbers are not comparable to other labs.** All VMs use QEMU user-mode
+  (slirp) networking, so absolute throughput includes the emulation path. Rows are
+  comparable to each other because every distro shares the same path. For
+  publishable network figures, move to a tap/bridge and re-run everything.
+* **Immutable OS disk accounting is a trap.** The blog found Kairos reporting
+  124 GB for a 6.4 GB install because parts of root are remounted read-only and
+  into RAM disks. This lab is *mostly* immutable OSes, so the disk query sums the
+  mounts that actually hold the install (`/`, `/oem`, `/usr/local`,
+  `/run/initramfs/cos-state`, `/system/state`, `/var/lib`) and excludes
+  `tmpfs`/`overlay`/`squashfs`. Sanity-check it against `df` inside the guest
+  before trusting a row.
+* **CNIs differ**, because each distro's default is kept: Flannel for kubeadm and
+  Talos, kube-router for k0s, Canal for RKE2, k3s's own for k3s/Kairos, the snap's
+  for Canonical. That is part of what "this distribution" means, but it is also a
+  real variable — say so when quoting CPU/network deltas.
+* **One idle hour is not reproducible to the decimal**, on any host. The blog says
+  the same. Use `--runs=3` and read the averaged row; the report shows how many
+  runs went into it.
+* **Shared hosts distort CPU.** Do not run a suite while compiling, building
+  containers, or running another suite.
+* `canonical` recommends 8 GB of RAM; the lab keeps 4096 MB for comparability, so
+  that leg is the likeliest to need `VM_MEMORY` raised — if it does, every row has
+  to be re-run at the new shape.
+* `k0s` usually trails by one patch release; the report prints the version each
+  node actually reported rather than the one requested.
+
+## Layout
+
+```
+bench/
+  lib.sh                 shared helpers, distro registry, port allocation
+  resolve-versions.sh    versions.conf -> versions.env + versions.lock.json
+  fetch-images.sh        golden base images into images/ (size/sha verified)
+  vm.sh                  detached VM lifecycle: up/down/reset/status/wait-ssh/ssh/logs
+  provision.sh           orchestrator: pre -> install -> ready -> observe
+  provision/             per-distro installers + the shared Ubuntu base
+  collect.sh             PromQL over the idle window -> bench/results/*.json
+  report.py              the comparison table (+ percentages vs baseline)
+  run.sh                 the whole suite
+  check-deps.sh          host tool check
+  observe/               docker-compose (Prometheus + Grafana), prometheus.yml,
+                         node-exporter.yaml, grafana dashboard + provisioning
+  .state/<distro>/       overlay disk, pidfile, serial.log, meta.json, ready
+  results/               one JSON per distro per run
+```
+
+## Troubleshooting
+
+| Symptom | Where to look |
+|---|---|
+| `accel=kvm` refused, VM will not start | `/dev/kvm` missing or not writable by you — add yourself to the `kvm` group |
+| `QEMU exited` a few seconds after boot | `bench/vm.sh logs <distro>` — one command, tails QEMU's stderr, the serial log and `apply-config.log` |
+| A distro never reaches Ready | `bench/vm.sh logs <distro>`, then `bench/vm.sh console <distro>`; on Talos also `talosctl --nodes 127.0.0.1:<port> logs` |
+| `the API rejected the machine config` (Talos) | the exact schema error is printed and kept in `bench/.state/talos/apply-config.log`; Talos validates each of the ~28 config documents separately, so patch config with `gen config` flags, never with yq over the whole file |
+| `no data for mem_bytes` | exporter not running or wrong port: `make bench-status`, and Prometheus targets at `:9090/targets` |
+| `up` coverage low over the window | VM was rebooting or paused — re-run that distro |
+| SSH never comes up | first boot does `apt-get upgrade`; raise `BENCH_SSH_TIMEOUT` |
+| Kairos install seems stuck | `BENCH_KAIROS_INSTALL_TIMEOUT`, and `bench/vm.sh logs kairos` |
+| Version resolution rate-limited | export `GITHUB_TOKEN`, or install `gh` and authenticate |
+| `permission denied` writing `bench/observe/targets/` | Docker created it as root; `rm -rf bench/observe/targets` then `make bench-observe` (the target now creates it as you) |
+| Every target `DOWN` in Prometheus | the container cannot reach the host — check `extra_hosts` in the compose file, or set `BENCH_PROM_TARGET_HOST=127.0.0.1` if Prometheus runs outside Docker |
+
+Serial output is only as good as the guest's console config: the Talos **live
+ISO** prints nothing at all (it has no `console=ttyS0`), which is why the machine
+config adds it and why the Talos leg is diagnosed through its API rather than the
+serial log.

@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# selftest.sh — exercise the measurement path with no VMs and no installs.
+#
+# Boots nothing. Serves a synthetic node_exporter, registers it as a scrape
+# target, waits for Prometheus to see it, runs collect.sh over a short window,
+# and prints the report. Proves that port allocation, file_sd registration, the
+# PromQL, the window maths and the report all work before you spend nine hours
+# on a real suite.
+#
+#   bench/selftest.sh            # needs 'make bench-observe' running
+#   make bench-selftest
+#
+# Everything happens in throwaway state/results dirs, so a real run is not
+# touched. It borrows the distro name k3s for the label; do not run this while a
+# real k3s measurement is in flight.
+# ==============================================================================
+set -euo pipefail
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
+
+require_versions
+need_cmd python3 jq curl
+
+PROM_URL="${BENCH_PROM_URL:-http://127.0.0.1:9090}"
+NAME="${1:-k3s}"
+WINDOW="${BENCH_SELFTEST_WINDOW:-2}"      # minutes of real data to accumulate
+export BENCH_MIN_WINDOW=1                 # collect.sh normally insists on 5m
+valid_distro "$NAME" || die "unknown distro '$NAME'"
+
+TMP="$(mktemp -d)"
+STATE="$TMP/state"; RESULTS="$TMP/results"
+mkdir -p "$STATE/$NAME" "$RESULTS" "$TARGETS_DIR"
+export BENCH_STATE_DIR="$STATE" BENCH_RESULTS_DIR="$RESULTS"
+
+PORT="${BENCH_SELFTEST_PORT:-$((NODE_PORT_BASE + 7))}"   # outside the per-distro block
+TARGET_FILE="$TARGETS_DIR/selftest-$NAME.json"
+pid=""
+
+cleanup() {
+  [ -n "$pid" ] && kill "$pid" 2>/dev/null || true
+  rm -f "$TARGET_FILE"
+  rm -rf "$TMP"
+}
+trap cleanup EXIT
+
+log "selftest: fake node_exporter for '$NAME' on :$PORT"
+python3 "$BENCH_DIR/observe/fake-exporter.py" --port "$PORT" --distro "$NAME" --seed 3 >/dev/null 2>&1 &
+pid=$!
+
+jq -n --arg t "${PROM_TARGET_HOST}:$PORT" --arg d "$NAME" \
+  '[{targets:[$t], labels:{distro:$d, hostname:$d, run_id:"selftest"}}]' > "$TARGET_FILE"
+
+# Let real samples accumulate for the whole window, then pretend the VM finished
+# provisioning long enough ago that the window is exactly the period we have data
+# for. Fabricating the window *before* the exporter existed would measure empty
+# minutes and report them as an idle hour.
+log "selftest: accumulating ${WINDOW}m of samples (window must contain real data)"
+sleep "$(( WINDOW * 60 ))"
+
+ready_at="$(python3 -c "import datetime;print((datetime.datetime.now(datetime.timezone.utc)-datetime.timedelta(minutes=$((WINDOW + 1)))).strftime('%Y-%m-%dT%H:%M:%SZ'))")"
+jq -n --arg d "$NAME" --arg at "$ready_at" --argjson w "$WINDOW" \
+  '{distro:$d, run_id:"selftest", ready_at:$at, settle_minutes:1, idle_minutes:$w}' > "$STATE/$NAME/ready"
+jq -n --arg os ubuntu --argjson mem "${VM_MEMORY}" --argjson cpus "${VM_CPUS}" \
+  '{distro:"'"$NAME"'", os:$os, boot:"disk", memory_mb:$mem, cpus:$cpus,
+    installer_version:"selftest", running_kubelet:"v0.0.0-selftest", target_k8s_minor:"0.0"}' > "$STATE/$NAME/meta.json"
+
+log "selftest: waiting for Prometheus to scrape $PROM_TARGET_HOST:$PORT"
+curl -fsSL --max-time 5 "$PROM_URL/-/reload" >/dev/null 2>&1 || true
+waited=0
+until [ "$(curl -fsSL --max-time 5 "$PROM_URL/api/v1/query" \
+             --data-urlencode 'query=up{distro="'"$NAME"'"}' 2>/dev/null \
+             | jq -r '.data.result[0].value[1] // empty')" = "1" ]; do
+  [ "$waited" -lt 120 ] || die "Prometheus never reported up=1 for $NAME — is 'make bench-observe' running? can the container reach the host? (BENCH_PROM_TARGET_HOST)"
+  sleep 5; waited=$((waited + 5))
+done
+log "selftest: scraped after ${waited}s"
+
+out="$RESULTS/$NAME-selftest.json"
+BENCH_STATE_DIR="$STATE" "$BENCH_DIR/collect.sh" "$NAME" \
+  --window "$WINDOW" --out "$out" >/dev/null
+
+got="$(jq -r '.metrics.mem_bytes' "$out")"
+expect="$(python3 -c 'print(int((4 - 1.4 - 0.2 - 1.3) * 1024**3))')"
+log "selftest: mem_bytes=$got (synthetic expectation ~${expect}, tolerance is the averaging window)"
+awk -v g="$got" -v e="$expect" 'BEGIN{ d=(g-e)/e; if (d<0) d=-d; exit !(d < 0.25) }' \
+  || die "selftest: mem_bytes is off by more than 25% — the query or the labels are wrong"
+
+# exact checks: the exporter serves a fixed 20 GiB filesystem with 12 GiB free,
+# so these must match to the byte or the query is picking up the wrong series
+size="$(jq -r '.metrics.disk_size_bytes' "$out")"
+used="$(jq -r '.metrics.disk_used_bytes' "$out")"
+[ "$size" = "21474836480" ] || die "selftest: disk_size_bytes=$size, expected 21474836480 — mountpoint/fstype filter is wrong"
+[ "$used" = "8589934592" ] || die "selftest: disk_used_bytes=$used, expected 8589934592"
+
+cpu="$(jq -r '.metrics.cpu_percent' "$out")"
+awk -v c="$cpu" 'BEGIN{ exit !(c > 0 && c < 100) }' || die "selftest: cpu_percent=$cpu out of range"
+
+for k in disk_io_bytes net_bytes; do
+  v="$(jq -r --arg k "$k" '.metrics[$k]' "$out")"
+  [ "$v" != "null" ] || die "selftest: metric $k came back null"
+  awk -v v="$v" 'BEGIN{ exit !(v > 0) }' || die "selftest: $k=$v should be a positive increase over the window"
+  log "selftest: $k = $v"
+done
+log "selftest: cpu=$cpu% disk_size=$size disk_used=$used kernel=$(jq -r .kernel "$out")"
+[ "$(jq -r .kernel "$out")" = "6.12.0-fake" ] || die "selftest: kernel label not read back correctly"
+[ "$(jq -r .vm.cpus "$out")" = "${VM_CPUS}" ] || die "selftest: VM shape not recorded in the result"
+
+echo
+"$BENCH_DIR/report.py" --results "$RESULTS" --baseline "$NAME"
+echo
+log "selftest passed — scrape path, queries and report are working"
