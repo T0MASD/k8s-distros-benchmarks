@@ -107,6 +107,8 @@ help:
 	@echo "  make bench-quick     - Same plumbing, short windows (~3-4h sequential)"
 	@echo "  make bench-status    - Which benchmark VMs are running"
 	@echo "  make bench-report    - Print the comparison table"
+	@echo "  make bench-suite-etcd - Same, but every distro on etcd (the blog's criteria)"
+	@echo "  make bench-report-etcd - Only the etcd rows, and assert that is all of them"
 	@echo "  make bench-selftest  - Test the metrics path with no VMs (~2 min)"
 	@echo "  make bench-teardown  - Stop all benchmark VMs and the observers"
 	@echo ""

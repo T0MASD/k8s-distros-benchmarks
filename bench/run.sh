@@ -8,6 +8,12 @@
 #   bench/run.sh --quick                    # 5m settle + 15m idle, to prove the plumbing
 #   bench/run.sh --parallel                 # idle them together (needs host CPU/RAM to spare)
 #   bench/run.sh --runs=3                   # average each distro over 3 idle windows
+#   bench/run.sh --datastore=etcd           # normalise every distro that can choose
+#                                           # onto etcd; the blog's own criteria
+#                                           # ("control plane and etcd—or embedded
+#                                           # etcd—on each node", SQLite builds not
+#                                           # tested). RKE2 and Kairos are the rows
+#                                           # this changes; the rest are already etcd.
 #   bench/run.sh --no-teardown              # leave the VMs up for inspection
 #
 # Wall clock, honestly: sequential is one provision (~10-20m) plus the idle
@@ -39,6 +45,7 @@ for a in "$@"; do
     --idle=*) IDLE_MINUTES="${a#*=}" ;;
     --settle=*) SETTLE_MINUTES="${a#*=}" ;;
     --quick) SETTLE_MINUTES=5; IDLE_MINUTES=15 ;;   # short windows, same plumbing
+    --datastore=*) DATASTORE="${a#*=}" ;;
     -h|--help) awk 'NR>2{ if ($0 !~ /^#/) exit; sub(/^# ?/, ""); print }' "${BASH_SOURCE[0]}"; exit 0 ;;
     *) die "unknown argument: $a" ;;
   esac
@@ -46,12 +53,27 @@ done
 
 for d in "${SELECTED[@]}"; do valid_distro "$d" || die "unknown distro '$d' (want: ${DISTROS[*]})"; done
 
+# --datastore overrides what lib.sh read out of the environment before the flags
+# were parsed, so validate it again here and export it: provision.sh and collect.sh
+# source lib.sh again in their own processes, and if they disagreed with the suite
+# the leg would install one datastore while the row reported another.
+case "$DATASTORE" in
+  default|etcd) ;;
+  *) die "--datastore must be default or etcd, got '$DATASTORE'" ;;
+esac
+export BENCH_DATASTORE="$DATASTORE"
+
 RUN_ID="$(runid)"
 export BENCH_RUN_ID="$RUN_ID"
 mkdir -p "$RESULTS_DIR" "$TARGETS_DIR"
 
 log "run $RUN_ID: ${#SELECTED[@]} distros (${SELECTED[*]}), Kubernetes $(lock_get K8S_MINOR)"
 log "VM shape: ${VM_CPUS} vCPU / ${VM_MEMORY} MB / ${VM_DISK} disk; settle ${SETTLE_MINUTES}m + idle ${IDLE_MINUTES}m"
+if [ "$DATASTORE" = etcd ]; then
+  log "datastore: etcd everywhere it can be — this is the blog's comparison; RKE2 and Kairos switch, the rest already run etcd"
+else
+  log "datastore: each distro's own default, which for RKE2 and Kairos means SQLite behind Kine (report.py --datastore etcd for the like-for-like table)"
+fi
 if [ "$PARALLEL" = 1 ]; then
   log "parallel idle: ${#SELECTED[@]} VMs at once — only fair if the host has $((${#SELECTED[@]} * VM_CPUS)) vCPU and $((${#SELECTED[@]} * VM_MEMORY)) MB free, otherwise host contention becomes the measurement"
   export BENCH_PARALLEL=1 BENCH_PARALLEL_N="${#SELECTED[@]}"
@@ -176,7 +198,9 @@ if [ "${#failed[@]}" -gt 0 ]; then
   err "${#failed[@]} leg(s) produced no row: ${failed[*]}"
   # the point of naming them is to make the retry a copy-paste
   retry="$(printf '%s\n' "${failed[@]}" | sed 's/^run [0-9]*: //' | sort -u | paste -sd, -)"
-  log "retry just those: bench/run.sh --distros=$retry"
+  extra=""
+  [ "$DATASTORE" = etcd ] && extra=" --datastore=etcd"   # or the retry quietly measures sqlite rows
+  log "retry just those: bench/run.sh --distros=$retry$extra"
   exit 1
 fi
 log "all ${#SELECTED[@]} distros measured (${#ok[@]} leg(s) across $RUNS run(s))"

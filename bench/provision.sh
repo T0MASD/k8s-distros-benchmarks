@@ -13,6 +13,8 @@
 #                 including the live-ISO-then-installed-disk dance for
 #                 Talos and Kairos)
 #   ready         wait for the node to report Ready
+#   datastore     probe what actually backs the API server (etcd, or SQLite
+#                 behind Kine) and record it next to the version row
 #   observe       apply the identical node-exporter DaemonSet, publish the
 #                 Prometheus scrape target, write the ready marker
 #
@@ -23,6 +25,9 @@
 # Tunables (environment):
 #   BENCH_SETTLE=10            minutes to let the install quiesce before T0
 #   BENCH_IDLE=60              minutes of idle to measure
+#   BENCH_DATASTORE=default    default | etcd — leave every distro on its own
+#                              datastore, or normalise the ones that can choose
+#                              onto etcd (see datastore_expect in lib.sh)
 #   BENCH_SSH_TIMEOUT=300      seconds to wait for SSH on first boot
 #   BENCH_KAIROS_INSTALL_TIMEOUT=900   live-ISO install step
 #   BENCH_PROM_URL=http://127.0.0.1:9090
@@ -107,6 +112,53 @@ record_installed_versions() { # distro installer-version running-kubelet-version
 }
 
 # ---------------------------------------------------------------------------
+# datastore
+# ---------------------------------------------------------------------------
+# Record which datastore the node is *actually* running, alongside the Kubernetes
+# version it actually reports. Same philosophy as record_installed_versions: the
+# harness asks for something, the distro does what it does, and the difference
+# belongs in the record and on the page, not in a comment in a script that may or
+# may not still be true (two of those comments were wrong when this was written).
+record_datastore() { # distro
+  local d="$1" expect probe="" label detail mismatch=false script
+  expect="$(datastore_expect "$d")"
+  script="$(datastore_probe_cmd)"
+
+  if [ "$(distro_os "$d")" = talos ]; then
+    # No ssh into Talos, and no second possibility to check either: etcd is
+    # compiled into the Talos binary and there is no Kine path to fall back on.
+    label="$expect"
+    detail="declared, not probed: Talos ships etcd as an appliance service and cannot use Kine"
+  else
+    # vm_run elevates on Ubuntu only; Kairos needs its own sudo for the root-owned
+    # database files, otherwise the probe cannot see them and says nothing.
+    case "$(distro_os "$d")" in
+      ubuntu) probe="$(vm_run "$d" "$script" 2>/dev/null || true)" ;;
+      *)      probe="$(vm_run "$d" "sudo -n bash -c $(printf '%q' "$script")" 2>/dev/null || true)" ;;
+    esac
+    label="$(classify_datastore "$probe")"
+    detail="$(printf '%s\n' "$probe" | grep -v '^[[:space:]]*$' | tr '\n' ' ' | sed 's/ *$//')"
+    [ -n "$detail" ] || detail="probe found no positive evidence"
+    if [ "$label" = unknown ]; then
+      # unknown is not sqlite. Guessing the wrong way here would put a datastore
+      # in the table that nobody observed.
+      label="$expect"
+      detail="$detail; fell back to the expected value, so this row is unverified"
+      warn "$d: could not tell what datastore is running — recording '$label' unverified"
+    elif [ "$label" != "$expect" ]; then
+      mismatch=true
+      warn "$d: datastore is '$label' but '$expect' was expected in '$DATASTORE' mode — probe said: $detail"
+    fi
+  fi
+
+  record_meta "$d" "$(jq -n --arg l "$label" --arg x "$detail" --arg e "$expect" --arg m "$DATASTORE" \
+        --argjson v "$mismatch" \
+    '{datastore_label:$l, datastore_detail:$x, datastore_expected:$e,
+      datastore_mode:$m, datastore_mismatch:$v}')"
+  log "$d: datastore $label (mode: $DATASTORE)"
+}
+
+# ---------------------------------------------------------------------------
 # observation
 # ---------------------------------------------------------------------------
 apply_node_exporter() {
@@ -177,6 +229,7 @@ case "$(distro_os "$DISTRO")" in
 esac
 
 phase_ready_check || die "$DISTRO: never reached Ready"
+record_datastore "$DISTRO"
 apply_node_exporter "$DISTRO"
 publish_target "$DISTRO"
 mark_ready "$DISTRO"

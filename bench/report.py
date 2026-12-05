@@ -7,13 +7,31 @@ off the page. Numbers are averages/totals over the measured idle window.
 
     bench/report.py                       # text table vs kubeadm
     bench/report.py --baseline talos
+    bench/report.py --datastore etcd      # only the etcd-backed rows
     bench/report.py --format markdown
     bench/report.py --json
     bench/report.py --run-id 20261204-113000
 
 Multiple runs of the same distro are averaged, and the spread is shown, because
 a single idle hour on a shared host is not reproducible to the decimal — the
-blog says the same thing.
+blog says the same thing. Rows are keyed by distro *and* datastore, on purpose.
+
+Why the datastore is a column
+-----------------------------
+The blog's criteria are "control plane and etcd—or embedded etcd—on each node",
+and it says outright that "K3s with SQLite" was not tested because that is a
+different product with different trade-offs. But a flagless RKE2 and the k3s
+Kairos bundles both default to SQLite behind Kine, so "install it the way you
+would" and "compare like for like" disagree. Rather than pick one and let the
+reader assume the other, every row carries what its node was actually observed
+running (bench/provision.sh probes it; the label is not inferred from a flag),
+and:
+
+    bench/report.py --datastore etcd    -> the blog-faithful table
+    bench/report.py                     -> everything, mixed, and says so
+
+If a distro shows up twice — RKE2 on SQLite and RKE2 on etcd — both rows are
+printed. Averaging across them would be the one genuinely wrong thing to do.
 """
 from __future__ import annotations
 
@@ -33,8 +51,8 @@ METRICS = [
     # Two disk numbers, because they answer different questions and only one of
     # them is the blog's: bytes actually occupied by the install, and the size of
     # the filesystems that hold it. On an immutable base the second can dwarf the
-    # first (Tos aside, Kairos reported 124 GB for a 6.4 GB install), so showing
-    # only one of them invites exactly the mistake the blog warned about.
+    # first (Kairos reported 124 GB for a 6.4 GB install), so showing only one of
+    # them invites exactly the mistake the blog warned about.
     ("disk_used_bytes", "Disk used", "bytes"),
     ("disk_size_bytes", "Filesystem", "bytes"),
 ]
@@ -64,8 +82,20 @@ def fmt(metric: str, kind: str, value: float | None) -> str:
     return f"{value:.2f}"
 
 
-def load(results_dir: str, run_id: str | None, want: list[str] | None) -> dict[str, list[dict]]:
-    by_distro: dict[str, list[dict]] = defaultdict(list)
+def row_datastore(d: dict) -> str:
+    """The datastore label collect.sh copied out of the provisioning record."""
+    ds = d.get("datastore") or {}
+    return str(ds.get("label") or "unknown")
+
+
+def load(results_dir: str, run_id: str | None, want: list[str] | None,
+         datastore: str) -> dict[tuple[str, str], list[dict]]:
+    """Group result files by (distro, datastore).
+
+    The key is the pair, not the distro: one averaged RKE2 row built from a SQLite
+    run and an etcd run would describe a cluster that has never existed.
+    """
+    by_key: dict[tuple[str, str], list[dict]] = defaultdict(list)
     paths = sorted(glob.glob(os.path.join(results_dir, "*.json")))
     for p in paths:
         try:
@@ -80,12 +110,15 @@ def load(results_dir: str, run_id: str | None, want: list[str] | None) -> dict[s
             continue
         if want and d.get("distro") not in want:
             continue
-        by_distro[d["distro"]].append(d)
-    return by_distro
+        label = row_datastore(d)
+        if datastore != "any" and not label.startswith(datastore):
+            continue
+        by_key[(d["distro"], label)].append(d)
+    return by_key
 
 
 def aggregate(runs: list[dict]) -> dict:
-    """Average each metric over the runs of one distro, keep n and spread."""
+    """Average each metric over the runs of one distro+datastore, keep n and spread."""
     out: dict[str, dict] = {}
     for key, _, _ in METRICS:
         vals = [r["metrics"].get(key) for r in runs]
@@ -103,17 +136,32 @@ def aggregate(runs: list[dict]) -> dict:
     # them caught a reboot. Both decide whether a row is usable at all.
     conts = [r.get("continuity") or {} for r in runs]
     covs = [c.get("up_coverage") for c in conts if isinstance(c.get("up_coverage"), (int, float))]
+    ds = runs[0].get("datastore") or {}
+    # One row is one distro+datastore, so every run inside it should agree; if it
+    # does not, something re-ran a leg under a different mode and the pair key
+    # above has already failed to catch it. Say so instead of averaging quietly.
+    labels = {row_datastore(r) for r in runs}
     return {
         "metrics": out,
+        "distro": runs[0].get("distro") or "?",
         "kubernetes": versions.get("kubernetes") or "—",
+        "datastore": sorted(labels)[0] if labels else "unknown",
+        "datastore_detail": ds.get("detail"),
+        "datastore_mode": ds.get("mode") or "default",
+        # unverified = the probe could not see anything and the label is only what
+        # the harness expected, which is a claim, not an observation
+        "datastore_verified": bool(ds) and not ds.get("mismatch") and "unverified" not in str(ds.get("detail") or ""),
+        "datastore_mismatch": bool(ds.get("mismatch")),
         "os": (runs[0].get("vm") or {}).get("os") or versions.get("os") or "—",
         "kernel": runs[0].get("kernel") or "—",
         "cpus": (runs[0].get("vm") or {}).get("cpus"),
         "memory_mb": (runs[0].get("vm") or {}).get("memory_mb"),
         "window_min": (runs[0].get("window") or {}).get("minutes"),
+        "run_ids": sorted({str(r.get("run_id")) for r in runs if r.get("run_id")}),
         "runs": len(runs),
         "up_coverage": min(covs) if covs else None,
         "rebooted": any(bool(c.get("rebooted")) for c in conts),
+        "mixed_datastores": sorted(labels) if len(labels) > 1 else None,
     }
 
 
@@ -126,73 +174,142 @@ def pct(value: float | None, base: float | None) -> str:
     return f" ({sign}{delta:.0f}%)"
 
 
-def sort_key(name: str) -> tuple[int, str]:
-    return (ORDER.index(name) if name in ORDER else len(ORDER), name)
+def row_sort_key(r: dict) -> tuple[int, str, str]:
+    d = r["distro"]
+    return (ORDER.index(d) if d in ORDER else len(ORDER), d, r["datastore"])
 
 
-def render_text(rows: dict[str, dict], baseline: str) -> str:
+def baseline_row(rows: dict[str, dict], baseline: str) -> dict | None:
+    """The row percentages are taken against, picked so it cannot depend on the
+    order files happened to sort in when a distro has both a SQLite and an etcd
+    row: most runs first, then etcd, then alphabetical."""
+    cands = [r for r in rows.values() if r["distro"] == baseline]
+    if not cands:
+        return None
+    cands.sort(key=lambda r: (-r["runs"], not r["datastore"].startswith("etcd"), r["datastore"]))
+    return cands[0]
+
+
+def footer_notes(rows: dict[str, dict], baseline: str, base: dict | None,
+                 datastore_filter: str | None = None) -> list[str]:
     lines: list[str] = []
-    if baseline not in rows:
-        lines.append(f"note: baseline '{baseline}' has no results; showing absolute values only")
-        base = None
+    if base:
+        on = f" on {base['datastore']}" if base["datastore"] != "unknown" else ""
+        lines.append(f"baseline: {baseline}{on}   (percentages are vs the baseline, lower is smaller)")
     else:
-        base = rows[baseline]["metrics"]
+        lines.append(f"incomplete rows: baseline '{baseline}' has no results; showing absolute values only")
 
-    labels = [label for _, label, _ in METRICS]
-    # 16 for the kubernetes column: a distro-prefixed version like
-    # v1.37.3+k3s1 is 14 chars, and at 15 the next cell butts up against it
-    widths = [10, 16] + [18] * len(METRICS)
-    header = "".join(f"{h:<{w}}" for h, w in zip(["distro", "kubernetes"] + labels, widths))
-    lines.append(header.rstrip())
-    lines.append("-" * len(header.rstrip()))
-
-    for name in sorted(rows, key=sort_key):
-        r = rows[name]
-        cells = [name, str(r["kubernetes"])]
-        for key, _, kind in METRICS:
-            v = r["metrics"][key]["mean"]
-            b = base[key]["mean"] if base else None
-            cells.append(fmt(key, kind, v) + pct(v, b))
-        lines.append("".join(f"{c:<{w}}" for c, w in zip(cells, widths)).rstrip())
-
-    lines.append("")
-    lines.append(f"baseline: {baseline}   (percentages are vs the baseline, lower is smaller)")
     shape = next(iter(rows.values()), {})
     if shape.get("cpus") and shape.get("memory_mb"):
         lines.append(f"every VM: {shape['cpus']} vCPU / {shape['memory_mb']} MB RAM, {shape.get('window_min')}m idle window")
-    multi = [n for n, r in rows.items() if r["runs"] > 1]
+
+    # The datastore line is the one that decides whether this table is the blog's
+    # comparison or something looser, so it is stated even when it is tidy.
+    counts: dict[str, int] = defaultdict(int)
+    for r in rows.values():
+        counts[r["datastore"]] += 1
+    summary = " · ".join(f"{k} ×{v}" for k, v in sorted(counts.items()))
+    lines.append(f"datastores observed: {summary}")
+    sqlite_distros = sorted({r["distro"] for r in rows.values() if r["datastore"].startswith("sqlite")})
+    if sqlite_distros:
+        lines.append(f"  the {', '.join(sqlite_distros)} row(s) run that distro's own default backend, which the "
+                     "blog's criteria exclude — it ran \"control plane and etcd—or embedded etcd—on each node\" and "
+                     "says SQLite builds were not tested. The like-for-like table is: "
+                     "bench/report.py --datastore etcd")
+    if "unknown" in counts:
+        lines.append(f"  {counts['unknown']} row(s) have no observed datastore: written before the probe existed, "
+                     "or the probe saw nothing. Do not quote the datastore column for them.")
+    if datastore_filter == "etcd":
+        have = {r["distro"] for r in rows.values()}
+        absent = [d for d in ORDER if d not in have] + sorted(d for d in have - set(ORDER))
+        if absent:
+            lines.append("  no etcd-backed row measured yet for: " + ", ".join(absent)
+                         + f" — get one with: bench/run.sh --distros={','.join(absent)} --datastore=etcd")
+    unverified = [r["distro"] for r in rows.values() if not r.get("datastore_verified")]
+    if unverified:
+        lines.append("datastore NOT confirmed on the node (label is what the harness expected): "
+                     + ", ".join(sorted(set(unverified))))
+    mismatched = [r["distro"] for r in rows.values() if r.get("datastore_mismatch")]
+    if mismatched:
+        lines.append("datastore differed from what this mode asked for: " + ", ".join(sorted(set(mismatched))))
+    mixed = [r["distro"] for r in rows.values() if r.get("mixed_datastores")]
+    if mixed:
+        lines.append("ONE distro averaged over two datastores, do not quote these: "
+                     + ", ".join(sorted(set(mixed))))
+
+    multi = [r for r in rows.values() if r["runs"] > 1]
     if multi:
-        parts = ", ".join("{} x{}".format(n, rows[n]["runs"]) for n in multi)
-        lines.append("averaged over multiple runs: " + parts)
-    missing = [n for n, r in rows.items() if any(r["metrics"][k]["mean"] is None for k, _, _ in METRICS)]
+        lines.append("averaged over multiple runs: "
+                     + ", ".join(f"{r['distro']} on {r['datastore']} x{r['runs']}" for r in multi))
+    run_ids = {rid for r in rows.values() for rid in r["run_ids"]}
+    if len(run_ids) > 1:
+        lines.append(f"rows come from {len(run_ids)} different runs ({', '.join(sorted(run_ids))}) — "
+                     "same host and pinned versions, but not the same hour")
+    missing = [r["distro"] for r in rows.values() if any(r["metrics"][k]["mean"] is None for k, _, _ in METRICS)]
     if missing:
-        lines.append(f"incomplete rows (no data for at least one metric): {', '.join(missing)}")
-    reboots = [n for n, r in rows.items() if r.get("rebooted")]
+        lines.append(f"incomplete rows (no data for at least one metric): {', '.join(sorted(set(missing)))}")
+    reboots = [r["distro"] for r in rows.values() if r.get("rebooted")]
     if reboots:
-        lines.append(f"REBOOTED during the idle window, do not quote these: {', '.join(reboots)}")
-    blind = [(n, r["up_coverage"]) for n, r in rows.items()
+        lines.append("REBOOTED during the idle window, do not quote these: " + ", ".join(sorted(set(reboots))))
+    blind = [(r["distro"], r["datastore"], r["up_coverage"]) for r in rows.values()
              if isinstance(r.get("up_coverage"), (int, float)) and r["up_coverage"] < 0.95]
     if blind:
         lines.append("scrape coverage below 95% (averaged over a partly blind window): "
-                     + ", ".join(f"{n} {c * 100:.0f}%" for n, c in blind))
+                     + ", ".join(f"{d} on {ds} {c * 100:.0f}%" for d, ds, c in blind))
+    return lines
+
+
+def cells(r: dict, base: dict | None, sep: str = " ") -> list[str]:
+    out = [r["distro"], str(r["kubernetes"]), r["datastore"]]
+    for key, _, kind in METRICS:
+        v = r["metrics"][key]["mean"]
+        b = base["metrics"][key]["mean"] if base else None
+        out.append(fmt(key, kind, v) + pct(v, b).replace(" (", sep + "("))
+    return out
+
+
+HEADERS = ["distro", "kubernetes", "datastore"] + [label for _, label, _ in METRICS]
+# 16 for kubernetes: v1.37.3+k3s1 is 14 chars and at 15 the next cell butts up
+# against it. 20 for datastore: "etcd (k0s-managed)" is 18.
+WIDTHS = [10, 16, 20] + [18] * len(METRICS)
+
+
+def render_text(rows: dict[str, dict], baseline: str, datastore_filter: str | None = None) -> str:
+    base = baseline_row(rows, baseline)
+    lines: list[str] = []
+    lines.append("".join(f"{h:<{w}}" for h, w in zip(HEADERS, WIDTHS)).rstrip())
+    lines.append("-" * len(lines[0]))
+    for r in sorted(rows.values(), key=row_sort_key):
+        line = "".join(f"{c:<{w}}" for c, w in zip(cells(r, base), WIDTHS)).rstrip()
+        lines.append(line)
+    lines.append("")
+    lines.extend(footer_notes(rows, baseline, base, datastore_filter))
     return "\n".join(lines)
 
 
-def render_markdown(rows: dict[str, dict], baseline: str) -> str:
-    base = rows.get(baseline, {}).get("metrics")
-    out = ["| distro | kubernetes | " + " | ".join(label for _, label, _ in METRICS) + " |",
-           "|" + "---|" * (len(METRICS) + 2)]
-    for name in sorted(rows, key=sort_key):
-        r = rows[name]
-        cells = [name, r["kubernetes"]]
-        for key, _, kind in METRICS:
-            v = r["metrics"][key]["mean"]
-            b = base[key]["mean"] if base else None
-            cells.append(fmt(key, kind, v) + pct(v, b).replace(" (", "<br>("))
-        out.append("| " + " | ".join(cells) + " |")
+def render_markdown(rows: dict[str, dict], baseline: str, datastore_filter: str | None = None) -> str:
+    base = baseline_row(rows, baseline)
+    out = ["| " + " | ".join(HEADERS) + " |", "|" + "---|" * len(HEADERS)]
+    for r in sorted(rows.values(), key=row_sort_key):
+        out.append("| " + " | ".join(cells(r, base, sep="<br>")) + " |")
     out.append("")
-    out.append(f"Baseline: `{baseline}`. VM shape and window in `bench/results/`.")
+    out.extend(footer_notes(rows, baseline, base, datastore_filter))
     return "\n".join(out)
+
+
+def render_html(rows: dict[str, dict], baseline: str, datastore_filter: str | None = None) -> str:
+    import html as _html
+
+    base = baseline_row(rows, baseline)
+    print("<table border=1 cellpadding=6 style='font-family:ui-monospace,monospace'>")
+    print("<tr>" + "".join(f"<th>{_html.escape(h)}</th>" for h in HEADERS) + "</tr>")
+    for r in sorted(rows.values(), key=row_sort_key):
+        tds = [f"<td><b>{_html.escape(c)}</b></td>" if i == 0 else f"<td>{_html.escape(c)}</td>"
+               for i, c in enumerate(cells(r, base))]
+        print("<tr>" + "".join(tds) + "</tr>")
+    print("</table>")
+    note = "<p>" + "<br>".join(_html.escape(l) for l in footer_notes(rows, baseline, base)) + "</p>"
+    print(note)
 
 
 def main() -> int:
@@ -202,33 +319,38 @@ def main() -> int:
     ap.add_argument("--format", choices=["text", "markdown", "json", "html"], default="text")
     ap.add_argument("--run-id", help="only this run id")
     ap.add_argument("--distros", help="comma-separated subset")
+    ap.add_argument("--datastore", choices=["any", "etcd", "sqlite"], default="any",
+                    help="only rows whose node was observed running this backend "
+                         "('etcd' is the blog's comparison)")
+    ap.add_argument("--require-datastore", choices=["etcd", "sqlite"],
+                    help="fail if any row in the table runs something else — use it before "
+                         "publishing a table that claims to be like-for-like")
     args = ap.parse_args()
 
     want = [d.strip() for d in args.distros.split(",")] if args.distros else None
-    raw = load(args.results, args.run_id, want)
+    raw = load(args.results, args.run_id, want, args.datastore)
     if not raw:
-        print(f"no results in {args.results} — run: make bench-suite", file=sys.stderr)
+        hint = f" in {args.results}"
+        if args.datastore != "any":
+            hint += f" with a {args.datastore}-backed datastore"
+        print(f"no results{hint} — run: make bench-suite", file=sys.stderr)
         return 1
-    rows = {name: aggregate(runs) for name, runs in raw.items()}
+    rows = {f"{k[0]}|{k[1]}": aggregate(runs) for k, runs in raw.items()}
+
+    if args.require_datastore:
+        bad = sorted({f"{r['distro']} on {r['datastore']}" for r in rows.values()
+                      if not r["datastore"].startswith(args.require_datastore)})
+        if bad:
+            print(f"--require-datastore {args.require_datastore}: these rows are not {args.require_datastore}: "
+                  + ", ".join(bad), file=sys.stderr)
+            return 1
 
     if args.format == "json":
         print(json.dumps(rows, indent=2, sort_keys=True))
     elif args.format == "markdown":
         print(render_markdown(rows, args.baseline))
     elif args.format == "html":
-        import html as _html
-        print("<table border=1 cellpadding=6 style='font-family:ui-monospace,monospace'>")
-        print("<tr><th>distro</th><th>kubernetes</th>" + "".join(f"<th>{l}</th>" for _, l, _ in METRICS) + "</tr>")
-        base = rows.get(args.baseline, {}).get("metrics")
-        for name in sorted(rows, key=sort_key):
-            r = rows[name]
-            tds = [f"<td><b>{_html.escape(name)}</b></td>", f"<td>{_html.escape(str(r['kubernetes']))}</td>"]
-            for key, _, kind in METRICS:
-                v = r["metrics"][key]["mean"]
-                b = base[key]["mean"] if base else None
-                tds.append(f"<td>{_html.escape(fmt(key, kind, v) + pct(v, b))}</td>")
-            print("<tr>" + "".join(tds) + "</tr>")
-        print("</table>")
+        render_html(rows, args.baseline)
     else:
         print(render_text(rows, args.baseline))
     return 0

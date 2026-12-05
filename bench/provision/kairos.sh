@@ -119,6 +119,28 @@ phase_install() {
   "$BENCH_DIR/vm.sh" down "$d"
   "$BENCH_DIR/vm.sh" up "$d"          # the installed disk: no ISO, no seed
   wait_for_ssh "$d" 420 || die "$d: installed system never came up on ssh — bench/vm.sh logs $d"
+
+  if [ "$DATASTORE" = etcd ]; then
+    # Kairos ships k3s, and k3s ships on SQLite behind Kine, so this is the row
+    # that needs the switch. Same first-start rule as RKE2: the datastore is
+    # chosen when the cluster is created and never revisited. That is only
+    # possible here because k3s does *not* start itself on the installed system
+    # (checked: inactive until we enable it), so the config can be in place before
+    # anything has written a database.
+    local cfg; cfg="$(state_dir "$d")/k3s-cluster-init.yaml"
+    printf 'cluster-init: true\n' > "$cfg"
+    vm_scp "$d" "$cfg" /tmp/k3s-cluster-init.yaml
+    vm_run "$d" "sudo install -d /etc/rancher/k3s \
+      && sudo install -m 0644 /tmp/k3s-cluster-init.yaml /etc/rancher/k3s/config.yaml" \
+      || die "$d: could not install /etc/rancher/k3s/config.yaml"
+    # Refuse loudly here instead of mysteriously later: k3s will not move a cluster
+    # that already has a SQLite database, and the failure shows up as a node that
+    # never goes Ready, ten minutes and one unhelpful log from now.
+    if vm_run "$d" "sudo test -e /var/lib/rancher/k3s/server/db/state.db" 2>/dev/null; then
+      die "$d: k3s already has a SQLite database — a cluster created on SQLite cannot move to etcd; bench/vm.sh reset $d and re-run"
+    fi
+  fi
+
   vm_run "$d" "systemctl is-active --quiet k3s || sudo systemctl enable --now k3s" \
     || die "$d: bundled k3s is not running on the installed system"
 }

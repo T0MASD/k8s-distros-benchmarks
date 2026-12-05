@@ -27,6 +27,59 @@ need_cmd python3 jq curl
 # collect.sh filtering the same series differently.
 python3 "$BENCH_DIR/check-queries.py"
 
+# ---------------------------------------------------------------------------
+# datastore classifier
+# ---------------------------------------------------------------------------
+# classify_datastore decides what the published table says a node runs, it is a
+# pure function of the probe text, and every branch is a claim about a real
+# distro. The interesting case is the third one: a node that was once created on
+# SQLite keeps the file even after it is pointed at etcd, so if the order ever
+# changed the row would describe a cluster that has never existed.
+ds_case() { # want probe
+  local want="$1" probe="$2" got
+  got="$(classify_datastore "$probe")"
+  [ "$got" = "$want" ] \
+    || die "selftest: classify_datastore said '$got' for [$probe], want '$want'"
+}
+ds_case 'sqlite (kine)'       'SQLITE:/var/lib/rancher/rke2/db/db'
+ds_case 'sqlite (kine)'       'SQLITE:/var/lib/k0s/db/state.db
+ETCD_PORT'
+ds_case 'etcd (static pod)'   'ETCD_POD
+ETCD_PROC'
+ds_case 'etcd'                'ETCD_PROC'
+ds_case 'etcd (embedded)'     'ETCD_PORT'
+ds_case 'unknown'             ''
+log "selftest: datastore classifier ok (sqlite, stale-sqlite-beats-2379, static pod, etcd, embedded, unknown)"
+
+# ---------------------------------------------------------------------------
+# rows are keyed by distro *and* datastore
+# ---------------------------------------------------------------------------
+# Nothing in the measurement path stops one RKE2 row being averaged across a
+# SQLite run and an etcd run; only the key does. Assert the split, and assert the
+# gate that refuses to publish a "like for like" table which still contains one.
+dsdir="$(mktemp -d)"
+mk_ds_row() { # distro datastore
+  jq -n --arg d "$1" --arg ds "$2" \
+    '{distro:$d, run_id:"fixture",
+      metrics:{mem_bytes:1000, cpu_percent:1, disk_io_bytes:1, net_bytes:1,
+               disk_used_bytes:1, disk_size_bytes:1},
+      datastore:{label:$ds, mode:"default", mismatch:false},
+      continuity:{up_coverage:1, samples:10, rebooted:false},
+      vm:{os:"ubuntu", cpus:2, memory_mb:4096},
+      window:{minutes:60}, versions:{kubernetes:"v1.37.3"}}' > "$dsdir/$1-$2.json"
+}
+mk_ds_row rke2 'sqlite (kine)'
+mk_ds_row rke2 'etcd (embedded)'
+[ "$("$BENCH_DIR/report.py" --results "$dsdir" --format json | jq 'length')" = "2" ] \
+  || die "selftest: one distro on two datastores must be two rows, report.py merged them"
+"$BENCH_DIR/report.py" --results "$dsdir" --datastore etcd --require-datastore etcd >/dev/null \
+  || die "selftest: --datastore etcd should leave a clean etcd-only table"
+if "$BENCH_DIR/report.py" --results "$dsdir" --require-datastore etcd >/dev/null 2>&1; then
+  die "selftest: --require-datastore etcd accepted a table that still had a sqlite row"
+fi
+rm -rf "$dsdir"
+log "selftest: distro+datastore row keying and the --require-datastore gate both behave"
+
 PROM_URL="${BENCH_PROM_URL:-http://127.0.0.1:9090}"
 NAME="${1:-k3s}"
 WINDOW="${BENCH_SELFTEST_WINDOW:-2}"      # minutes of real data to accumulate

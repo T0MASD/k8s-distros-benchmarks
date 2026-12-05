@@ -191,6 +191,16 @@ jq -n \
        uptime_seconds: ($end_epoch - $m[0].boot_time_min)
      },
      vm: {memory_mb: $meta[0].memory_mb, cpus: $meta[0].cpus, boot: $meta[0].boot},
+     # Copied straight out of what provisioning observed. report.py keys rows on
+     # this, so a distro measured on SQLite and the same distro measured on etcd
+     # cannot be averaged into one row by accident.
+     datastore: {
+       label: ($meta[0].datastore_label // "unknown"),
+       detail: ($meta[0].datastore_detail // null),
+       expected: ($meta[0].datastore_expected // null),
+       mode: ($meta[0].datastore_mode // "default"),
+       mismatch: ($meta[0].datastore_mismatch // false)
+     },
      versions: {
        kubernetes: ($meta[0].running_kubelet // null),
        installer: ($meta[0].installer_version // null),

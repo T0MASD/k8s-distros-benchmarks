@@ -43,8 +43,10 @@ make bench-observe       # Prometheus :9090 + Grafana :3000
 make bench-images        # golden base images (size + sha verified)
 make bench-selftest      # no VMs: proves scrape -> query -> collect -> report
 make bench-quick         # short windows: proves the real path, ~3-4h
-make bench-suite         # the comparison, 60 idle minutes each, ~9-10h
+make bench-suite         # the comparison as shipped, 60 idle minutes each, ~9-10h
+make bench-suite-etcd    # the blog's comparison: every node on etcd
 make bench-report        # the table, as percentages vs kubeadm
+make bench-report-etcd   # that table, and fail if any row is not on etcd
 ```
 
 `make bench-quick` first. It runs the whole thing with 5 minutes of settle and
@@ -65,6 +67,32 @@ Grafana is at http://localhost:3000 (admin/admin) with a comparison dashboard
 already provisioned; `bench/results/<distro>-<run>.json` is the machine-readable
 record of every window, including how much of that window Prometheus was
 actually able to see.
+
+## Two tables, because there are two fair questions
+
+The blog measures "control plane and etcd—or embedded etcd—on each node" and says
+SQLite builds were not tested. Installing each distro the easy way does not always
+obey that: a flagless RKE2 runs SQLite behind Kine, and so does the k3s Kairos
+bundles. So the harness can answer both questions instead of picking one and
+letting you guess which you got:
+
+| | |
+|---|---|
+| `make bench-suite` → `make bench-report` | each distro on its own default backend — what `curl \| sh` costs you |
+| `make bench-suite-etcd` → `make bench-report-etcd` | every node on etcd — the blog's comparison, and the report step fails if any row is not |
+
+Every row carries the datastore its node was **observed** running — a probe of the
+node for a SQLite file, an etcd manifest, an etcd process and a listening 2379,
+not a guess from the flag that was passed — and rows are keyed on distro *and*
+datastore, so a SQLite run and an etcd run of the same distro are two rows and are
+never averaged together. Only `rke2` and `kairos` change between the modes, so if
+you have the first table, the second is `bench/run.sh --distros=rke2,kairos
+--datastore=etcd` away (~2.5h), not another nine hours.
+
+There is no SQLite-normalised table on offer: Talos compiles etcd into its own
+binary with no Kine path, and Canonical removed the `k8s-dqlite` backend in 1.36.
+[bench/README.md](bench/README.md#datastores-two-tables-because-there-are-two-fair-questions)
+has the per-distro detail.
 
 ## Keeping the versions current
 

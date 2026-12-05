@@ -2,6 +2,12 @@
 # k3s — measured with embedded etcd (--cluster-init), because the blog only
 # counts distros that could grow an HA control plane, which rules out the
 # default sqlite datastore. Otherwise stock defaults, as in the blog.
+#
+# That makes this leg identical in both datastore tables on purpose: --datastore=
+# default does not mean "whatever k3s does when you install it", it means "the
+# distro's own defaults once it satisfies the inclusion rule". A sqlite k3s is a
+# different product from the one being compared, and it is not single-node-
+# comparable with the rest either — it cannot add a second server.
 guest_kubectl() { printf 'export KUBECONFIG=/etc/rancher/k3s/k3s.yaml; k3s kubectl'; }
 
 phase_pre() {

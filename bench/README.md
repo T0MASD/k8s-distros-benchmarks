@@ -50,15 +50,59 @@ builds (KinD, minikube, k3s-with-sqlite, KubeSolo) are excluded because they mak
 different trade-offs; k3s is run with `--cluster-init` for embedded etcd for
 that reason.
 
-| Distro | Runs on | Kubernetes version source |
+That rule and "install it exactly the way you would" disagree for two of the
+seven, so this harness publishes both answers. See the next section.
+
+| Distro | Runs on | Kubernetes version source | Datastore it ships with | `--datastore=etcd` |
+|---|---|---|---|---|
+| `kubeadm` (baseline) | Ubuntu 24.04 | `pkgs.k8s.io` pool for `K8S_MINOR` | etcd, stacked static pod | unchanged |
+| `talos` | Talos Linux | `machine.kubelet.image` in the machine config | etcd, appliance service | unchanged |
+| `k3s` | Ubuntu 24.04 | `INSTALL_K3S_VERSION` | etcd (embedded) — `--cluster-init`, per the rule | unchanged |
+| `k0s` | Ubuntu 24.04 | `K0S_VERSION`, `k0s install controller --single` | etcd, k0s-managed (its own default) | unchanged |
+| `rke2` | Ubuntu 24.04 | `INSTALL_RKE2_VERSION` | **SQLite behind Kine** | `cluster-init: true` |
+| `canonical` | Ubuntu 24.04 | `k8s` snap channel `$(K8S_MINOR)/stable` | etcd (its `k8s-dqlite` backend was removed in 1.36) | unchanged |
+| `kairos` | Kairos (immutable Ubuntu + bundled k3s) | fixed by the ISO chosen at resolve time | **SQLite behind Kine** (bundled k3s) | `cluster-init: true` |
+
+## Datastores: two tables, because there are two fair questions
+
+The blog's criteria are explicit — "control plane and etcd—or embedded etcd—on
+each node" — and it says outright that "K3s with SQLite" was not tested because
+that is a different product. But a flagless RKE2 runs SQLite behind Kine, and so
+does the k3s Kairos bundles, which means the two ways of reading "fair" come apart:
+
+| question | run it with | what you get |
 |---|---|---|
-| `kubeadm` (baseline) | Ubuntu 24.04 | `pkgs.k8s.io` pool for `K8S_MINOR` |
-| `talos` | Talos Linux | `machine.kubelet.image` in the machine config |
-| `k3s` | Ubuntu 24.04 | `INSTALL_K3S_VERSION`, embedded etcd |
-| `k0s` | Ubuntu 24.04 | `K0S_VERSION`, `k0s install controller --single` |
-| `rke2` | Ubuntu 24.04 | `INSTALL_RKE2_VERSION`, standalone etcd |
-| `canonical` | Ubuntu 24.04 | `k8s` snap channel `$(K8S_MINOR)/stable` |
-| `kairos` | Kairos (immutable Ubuntu + bundled k3s) | fixed by the ISO chosen at resolve time |
+| "what does installing each distro the easy way actually cost?" | `make bench-suite` | every distro on its own default backend, two of them on SQLite |
+| "what does each control plane cost?" | `make bench-suite-etcd` | every node on etcd, which is what the blog measured |
+
+Only the `rke2` and `kairos` legs differ, so after a defaults run the second table
+is one short command away rather than nine more hours:
+
+```bash
+bench/run.sh --distros=rke2,kairos --datastore=etcd   # five legs are already etcd
+make bench-report            # everything, datastore column included
+make bench-report-etcd       # etcd rows only, and fails if any row is not etcd
+```
+
+Three things this is built to prevent rather than merely describe:
+
+- **The label comes from the node, not from the flag.** `provision.sh` probes each
+  Ready node for a SQLite database file, an etcd manifest, an etcd process and a
+  listening 2379, and records what it *saw* (`bench/results/*.json` →
+  `datastore.detail` keeps the evidence). If that disagrees with what the mode
+  asked for, the run warns, and `report.py` says which rows did not match.
+- **Rows are keyed on (distro, datastore), not distro.** An averaged "RKE2" row
+  built from one SQLite run and one etcd run would describe a cluster that has
+  never existed, and nothing else in the pipeline would notice. `make
+  bench-selftest` asserts the split and asserts that `--require-datastore etcd`
+  refuses a mixed table.
+- **A probe that sees nothing is reported as unknown, not guessed as sqlite.**
+  Absence of a file is not evidence — paths move between releases.
+
+The normalisation only goes one way. Talos compiles etcd into its own binary and
+has no Kine path, and Canonical deleted the `k8s-dqlite` datastore in 1.36 so etcd
+is the only thing its snap can use, so a SQLite-normalised table is not available
+from this harness at all — there is nothing to ask those two to do.
 
 ## Running it
 
