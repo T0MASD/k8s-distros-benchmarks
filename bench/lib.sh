@@ -106,10 +106,52 @@ require_versions() {
   . "$ROOT_DIR/versions.conf"
   # shellcheck source=/dev/null
   . "$ENV_FILE"
+  apply_overrides
+}
+
+# apply_overrides — restate BENCH_OVERRIDE_<KEY> as the variable itself, so a leg
+# script reading ${TALOS_VERSION} and a path built with lock_get TALOS_VERSION cannot
+# end up on different versions. Only keys that exist in the lock may be overridden:
+# an unrestricted indirection here would happily overwrite PATH.
+apply_overrides() {
+  local kv key
+  for kv in "${!BENCH_OVERRIDE_@}"; do
+    key="${kv#BENCH_OVERRIDE_}"
+    if [ -z "$(lock_declared "$key")" ]; then
+      warn "ignoring BENCH_OVERRIDE_$key: '$key' is not a key in versions.lock.json"
+      unset "$kv"
+      continue
+    fi
+    printf -v "$key" '%s' "${!kv}"
+    log "override: $key=${!key} (lock has $(lock_declared "$key"))"
+  done
 }
 
 # lock_get KEY -> resolved version string
+# lock_get <KEY> — the resolved artifact version a run should use.
+#
+# BENCH_OVERRIDE_<KEY>=value beats the lock for the current process and never writes
+# to versions.lock.json. That is how you measure an exploratory row (an unreleased
+# Talos beta, say) without rewriting the published pin underneath every other row. The
+# override is recorded in the row itself, and it feeds the variant label below, so an
+# overridden number is visible instead of looking like the pinned one.
 lock_get() {
+  local key="$1" ov="BENCH_OVERRIDE_$1"
+  if [ -n "${!ov:-}" ]; then printf '%s' "${!ov}"; return 0; fi
+  jq -r --arg k "$key" '.values[$k].value // empty' "$LOCK_FILE" 2>/dev/null
+}
+
+# active_overrides — the overrides in effect, as KEY=value lines, sorted.
+active_overrides() {
+  local kv
+  for kv in "${!BENCH_OVERRIDE_@}"; do
+    printf '%s=%s\n' "${kv#BENCH_OVERRIDE_}" "${!kv}"
+  done | sort
+}
+
+# lock_declared <KEY> — what versions.lock.json says, ignoring any override. Provenance
+# needs both halves: what was pinned, and what this row actually used.
+lock_declared() {
   jq -r --arg k "$1" '.values[$k].value // empty' "$LOCK_FILE" 2>/dev/null
 }
 
@@ -292,13 +334,14 @@ datastore_expect() { # distro -> short label
 # for another.
 classify_datastore() {
   local probe="$1" line
-  local sqlite=0 pod=0 proc=0 port=0 apisrv=""
+  local sqlite=0 pod=0 proc=0 port=0 appl=0 apisrv=""
   while IFS= read -r line; do
     case "$line" in
       SQLITE:*)       sqlite=1 ;;
       ETCD_POD)       pod=1 ;;
       ETCD_PROC)      proc=1 ;;
       ETCD_PORT)      port=1 ;;
+      ETCD_APPLIANCE) appl=1 ;;
       APISERVER_DS:*) apisrv="${line#APISERVER_DS:}" ;;
     esac
   done <<<"$probe"
@@ -311,16 +354,18 @@ classify_datastore() {
     case "$apisrv" in
       *kine*) printf 'sqlite (kine)'; return ;;
     esac
-    if [ "$pod" = 1 ]; then printf 'etcd (static pod)'
+    if [ "$appl" = 1 ]; then printf 'etcd (appliance service)'
+    elif [ "$pod" = 1 ]; then printf 'etcd (static pod)'
     elif [ "$proc" = 1 ]; then printf 'etcd'
     else printf 'etcd (embedded)'
     fi
     return
   fi
 
-  # No apiserver visible (Talos-style layout, or the probe could not read the
-  # process): fall back to the artefacts, SQLite still beating a listening 2379.
+  # No apiserver visible (the Talos layout, or the probe could not read the process):
+  # fall back to the artefacts, SQLite still beating a listening 2379.
   if [ "$sqlite" = 1 ]; then printf 'sqlite (kine)'
+  elif [ "$appl" = 1 ]; then printf 'etcd (appliance service)'
   elif [ "$pod" = 1 ]; then printf 'etcd (static pod)'
   elif [ "$proc" = 1 ]; then printf 'etcd'
   elif [ "$port" = 1 ]; then printf 'etcd (embedded)'
@@ -378,6 +423,53 @@ awk 'NR > 1 && $4 == "0A" && $2 ~ /:094B$/ {found = 1}
      END {if (found) print "ETCD_PORT"}' /proc/net/tcp /proc/net/tcp6 2>/dev/null
 true
 PROBE
+}
+
+# ---------------------------------------------------------------------------
+# variants — the second axis a row is keyed on
+# ---------------------------------------------------------------------------
+# A row describes one configuration, and the datastore is only one axis of that. For
+# Talos the version and the local dashboard move the numbers too: a Talos beta is a
+# different system, and the dashboard is a running process that costs memory and CPU.
+# Averaging those with the default row would be the same mistake as averaging SQLite
+# with etcd, so provisioning writes a short variant label into the row and report.py
+# puts it in the key. "default" is what versions.conf plus distro defaults produce, so
+# the published tables are unchanged by this mechanism.
+#
+# Keep the derivation in the distro's own script (variant_suffix) and derive it from
+# what the run actually did: a label that says what was *requested* can disagree with
+# the node, which is how the datastore comments ended up wrong in the first place.
+VARIANT_DEFAULT=default
+
+# variant_suffix <distro> — a distro script may define this to emit one label part per
+# line; provision.sh joins the parts with '+' and falls back to "default".
+variant_parts() { # distro
+  local d="$1" part parts=()
+  if declare -F variant_suffix >/dev/null 2>&1; then
+    while IFS= read -r part; do [ -n "$part" ] && parts+=("$part"); done < <(variant_suffix "$d")
+  fi
+  # An override is a variant whether or not the distro noticed it: measuring something
+  # that is not what the lock pins is exactly the case that must not look ordinary. An
+  # override the distro already named (talos says "talos-v1.15.0-beta.0") is not
+  # repeated, or the label becomes unreadable.
+  local kv key val seen
+  while IFS= read -r kv; do
+    [ -n "$kv" ] || continue
+    key="${kv%%=*}"; val="${kv#*=}"; seen=0
+    [ -n "$val" ] || continue
+    for part in "${parts[@]+"${parts[@]}"}"; do
+      case "$part" in *"$(printf '%s' "$val" | tr -d ' ')"*) seen=1 ;; esac
+    done
+    [ "$seen" = 1 ] && continue
+    parts+=("$(printf '%s=%s' "$key" "$val" | tr '[:upper:]' '[:lower:]' | tr -d ' ')")
+  done < <(active_overrides)
+  [ ${#parts[@]} -gt 0 ] && printf '%s\n' "${parts[@]}"
+  return 0
+}
+
+variant_label() { # distro -> 'default' or 'part+part'
+  local parts; parts="$(variant_parts "$1" | sort -u | paste -sd+ -)"
+  printf '%s' "${parts:-$VARIANT_DEFAULT}"
 }
 
 _ssh_opts() {

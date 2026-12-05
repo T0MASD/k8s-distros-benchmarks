@@ -104,6 +104,45 @@ has no Kine path, and Canonical deleted the `k8s-dqlite` datastore in 1.36 so et
 is the only thing its snap can use, so a SQLite-normalised table is not available
 from this harness at all — there is nothing to ask those two to do.
 
+## Variants: measuring something that is not the pinned configuration
+
+Sometimes the interesting question is a deviation: does Talos's local dashboard —
+the one thing Sidero turn off in their own run — actually move the numbers? What
+does an unreleased Talos cost or save? Those rows are useful, and they are also a
+trap: a `talos` row averaged over a dashboard-on run, a dashboard-off run and a beta
+describes a machine that has never existed, which is the same mistake as averaging
+SQLite with etcd. So a row carries a third key alongside distro and datastore:
+
+* **what provisioning observed**, not what was requested. Talos records the kernel
+  arguments its installer carried, reads `/proc/cmdline` back over the machine API
+  (`talosctl read`, no shell needed), and derives `dashboard on|off` from that. The
+  version comes from `talosctl version` on the node, then the request, then the lock.
+* **the overrides in effect**. `BENCH_OVERRIDE_<KEY>=value` beats
+  `versions.lock.json` for one process and never writes to it, so an exploratory row
+  cannot rewrite the published pin. Only keys that exist in the lock may be
+  overridden — unrestricted indirection in `require_versions` would happily overwrite
+  `PATH`. Both the pinned value and the used value land in the row's `provenance`.
+
+```bash
+# what does the dashboard cost?
+BENCH_TALOS_EXTRA_KERNEL_ARGS=console=ttyS0 bench/run.sh --distros=talos
+# what does an unreleased Talos do, keeping Kubernetes at the pinned 1.37?
+BENCH_OVERRIDE_TALOS_VERSION=v1.15.0-beta.0 bench/run.sh --distros=talos
+```
+
+Those become `talos·dashboard-on` and `talos·talos-v1.15.0-beta.0` rows, with a
+footnote quoting the kernel arguments the node reported. Publish the pinned
+comparison with `bench/report.py --variant default`; drop the flag to see the
+variants alongside. `make bench-selftest` asserts that two runs of the *same*
+variant still average, that different variants never merge, and that a row written
+before variants existed reads as `default` rather than disappearing.
+
+The datastore label is probed the same way: the API server's own `--etcd-servers`
+outranks any artefact, because a SQLite file outlives a cluster that was moved to
+etcd, and for Talos the etcd appliance's member directory is read through
+`talosctl ls` so its label is an observation like everyone else's — unless the API
+gives nothing, in which case the row says `unknown` and is marked unprobed.
+
 ## Running it
 
 ```bash

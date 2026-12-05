@@ -23,10 +23,20 @@ phase_pre() {
 
 phase_install() {
   local d=k0s extra=""
+  # Three steps in this order, and the first attempt got it wrong: `k0s config
+  # validate` is a subcommand of the binary the installer fetches, so validating before
+  # the install dies with "k0s: command not found" (it did, on the 2026-12-05 etcd
+  # suite). Fetch the binary, then write and validate the config, then create the
+  # service — the config has to exist before `k0s install controller` because k0s picks
+  # its datastore when the cluster is created, and a config applied afterwards is a file
+  # that agrees with nothing running while the row still says "sqlite (kine)".
+  vm_run "$d" "set -e
+    curl -sL https://get.k0s.sh -o /tmp/k0s-install.sh
+    K0S_VERSION=${K0S_VERSION} sh /tmp/k0s-install.sh
+    command -v k0s >/dev/null
+  " || die "$d: k0s install failed ($(state_dir "$d")/serial.log)"
+
   if [ "$DATASTORE" = etcd ]; then
-    # Written before the first start and validated there: k0s chooses its datastore
-    # when the cluster is created, so a config applied afterwards is a file that
-    # agrees with nothing running, and the row would still say "sqlite (kine)".
     local cfg; cfg="$(state_dir "$d")/k0s-etcd.yaml"
     cat > "$cfg" <<'YAML'
 apiVersion: kube.k0sproject.io/v1beta1
@@ -48,15 +58,24 @@ YAML
     " || die "$d: /etc/k0s/k0s.yaml (storage.type=etcd) was rejected — not installing a cluster whose datastore we cannot trust"
     extra="--config /etc/k0s/k0s.yaml"
   fi
+
   vm_run "$d" "set -e
-    curl -sL https://get.k0s.sh -o /tmp/k0s-install.sh
-    K0S_VERSION=${K0S_VERSION} sh /tmp/k0s-install.sh
     k0s install controller --single $extra
     k0s start
-  " || die "$d: k0s install failed ($(state_dir "$d")/serial.log)"
+  " || die "$d: k0s controller never started ($(state_dir "$d")/serial.log)"
 }
 
 phase_ready_check() {
   wait_node_ready k0s || return 1
   record_installed_versions k0s "${K0S_VERSION}" "$(guest_version k0s)"
+  # Ask for etcd, get etcd, or fail the leg. A config file is a request; the API
+  # server's own endpoint is the fact. Discovering a silent fallback here costs one
+  # leg, discovering it in the report costs a published table.
+  if [ "$DATASTORE" = etcd ]; then
+    local label
+    label="$(classify_datastore "$(vm_run k0s "$(datastore_probe_cmd)" 2>/dev/null || true)")"
+    [ "$(datastore_kind "$label")" = etcd ] \
+      || die "k0s: --datastore=etcd asked for etcd but the node runs '$label' — /etc/k0s/k0s.yaml did not take effect; not measuring a sqlite cluster labelled etcd"
+    log "k0s: confirmed on the node — API server is on etcd, not kine"
+  fi
 }

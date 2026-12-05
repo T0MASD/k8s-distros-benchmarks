@@ -12,13 +12,26 @@
 #                                           # onto etcd; the blog's own criteria
 #                                           # ("control plane and etcd—or embedded
 #                                           # etcd—on each node", SQLite builds not
-#                                           # tested). RKE2 and Kairos are the rows
-#                                           # this changes; the rest are already etcd.
+#                                           # tested). Kairos and k0s are the rows
+#                                           # this changes; RKE2 already ships a
+#                                           # standalone etcd, so its etcd mode is a
+#                                           # deliberate no-op.
 #   bench/run.sh --no-teardown              # leave the VMs up for inspection
 #
-# Wall clock, honestly: sequential is one provision (~10-20m) plus the idle
-# window per distro, so a full default run is on the order of 9-10 hours and
-# --quick is around 3-4. Plan for it, or run a slice with --distros=.
+# Exploratory rows (an unreleased Talos, a different Talos configuration) come from
+# the environment rather than a flag, so the published lock is never touched:
+#
+#   BENCH_OVERRIDE_TALOS_VERSION=v1.15.0-beta.0 bench/run.sh --distros=talos
+#   BENCH_TALOS_EXTRA_KERNEL_ARGS=console=ttyS0 bench/run.sh --distros=talos
+#
+# Both record a variant label in the row (talos-v1.15.0-beta.0, dashboard-on), and
+# report.py keeps those rows apart from the pinned ones — publish with --variant
+# default. See bench/README.md.
+#
+# Wall clock, measured on the 2026-12-05 suite: provisioning is ~2m for an Ubuntu
+# leg (Talos and Kairos longer, they boot an installer ISO), so a leg is about
+# 2m + 10m settle + 60m idle ≈ 72m and a full seven-distro run ≈ 8.4h. --quick is
+# around 3-4h. Plan for it, or run a slice with --distros=.
 # ==============================================================================
 set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
@@ -70,9 +83,13 @@ mkdir -p "$RESULTS_DIR" "$TARGETS_DIR"
 log "run $RUN_ID: ${#SELECTED[@]} distros (${SELECTED[*]}), Kubernetes $(lock_get K8S_MINOR)"
 log "VM shape: ${VM_CPUS} vCPU / ${VM_MEMORY} MB / ${VM_DISK} disk; settle ${SETTLE_MINUTES}m + idle ${IDLE_MINUTES}m"
 if [ "$DATASTORE" = etcd ]; then
-  log "datastore: etcd everywhere it can be — this is the blog's comparison; RKE2 and Kairos switch, the rest already run etcd"
+  log "datastore: etcd everywhere it can be — this is the blog's comparison; Kairos and k0s switch, the rest already run it (RKE2 ships a standalone etcd, so its etcd mode is a no-op)"
 else
-  log "datastore: each distro's own default, which for RKE2 and Kairos means SQLite behind Kine (report.py --datastore etcd for the like-for-like table)"
+  log "datastore: each distro's own default, which for k0s and Kairos means SQLite behind Kine (report.py --datastore etcd for the like-for-like table)"
+fi
+if [ -n "$(active_overrides)" ]; then
+  log "WARN overrides: $(active_overrides | paste -sd' ' -) — these rows are variants, not the pinned configuration"
+  log "       versions.lock.json is untouched; report.py keeps them apart (publish with --variant default)"
 fi
 if [ "$PARALLEL" = 1 ]; then
   log "parallel idle: ${#SELECTED[@]} VMs at once — only fair if the host has $((${#SELECTED[@]} * VM_CPUS)) vCPU and $((${#SELECTED[@]} * VM_MEMORY)) MB free, otherwise host contention becomes the measurement"

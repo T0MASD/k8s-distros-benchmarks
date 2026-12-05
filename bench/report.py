@@ -29,9 +29,16 @@ every row carries what its node was actually observed running
 
     bench/report.py --datastore etcd    -> the blog-faithful table
     bench/report.py                     -> everything, mixed, and says so
+    bench/report.py --variant default   -> the pinned configuration only
 
 If a distro shows up twice — Kairos on SQLite and Kairos on etcd — both rows are
 printed. Averaging across them would be the one genuinely wrong thing to do.
+
+Variants are the same idea one level up: a Talos measured with the local dashboard
+running, or an overridden (unreleased) version, is a different machine from the one
+the lock pins. Those rows carry a variant label, appear as `talos·dashboard-on`, and
+are keyed separately so they can never be averaged with the pinned row. Publish with
+--variant default. bench/run.sh BENCH_OVERRIDE_<KEY>=... produces them.
 """
 from __future__ import annotations
 
@@ -88,14 +95,32 @@ def row_datastore(d: dict) -> str:
     return str(ds.get("label") or "unknown")
 
 
-def load(results_dir: str, run_id: str | None, want: list[str] | None,
-         datastore: str) -> dict[tuple[str, str], list[dict]]:
-    """Group result files by (distro, datastore).
+def row_variant(d: dict) -> str:
+    """What else about this node differs from the pinned default configuration.
 
-    The key is the pair, not the distro: one averaged RKE2 row built from a SQLite
-    run and an etcd run would describe a cluster that has never existed.
+    Rows written before variants existed have no field and are the default
+    configuration, which is the truth for them: no override was in effect.
     """
-    by_key: dict[tuple[str, str], list[dict]] = defaultdict(list)
+    return str(d.get("variant") or "default")
+
+
+def row_overrides(d: dict) -> list:
+    prov = d.get("provenance") or {}
+    ov = prov.get("overrides")
+    return ov if isinstance(ov, list) else []
+
+
+def load(results_dir: str, run_id: str | None, want: list[str] | None,
+         datastore: str, variant: str) -> dict[tuple[str, str, str], list[dict]]:
+    """Group result files by (distro, datastore, variant).
+
+    Two keys, not one, because two things get a distro into two rows: what backs the
+    API (SQLite vs etcd) and everything else that makes it a different machine (the
+    dashboard running or not, an overridden version). One averaged "talos" row built
+    from a dashboard-on and a dashboard-off run would describe a machine that has
+    never existed, exactly like averaging SQLite with etcd.
+    """
+    by_key: dict[tuple[str, str, str], list[dict]] = defaultdict(list)
     paths = sorted(glob.glob(os.path.join(results_dir, "*.json")))
     for p in paths:
         try:
@@ -113,7 +138,12 @@ def load(results_dir: str, run_id: str | None, want: list[str] | None,
         label = row_datastore(d)
         if datastore != "any" and not label.startswith(datastore):
             continue
-        by_key[(d["distro"], label)].append(d)
+        vt = row_variant(d)
+        if variant == "default" and vt != "default":
+            continue
+        if variant not in ("any", "default") and vt != variant:
+            continue
+        by_key[(d["distro"], label, vt)].append(d)
     return by_key
 
 
@@ -153,8 +183,13 @@ def aggregate(runs: list[dict]) -> dict:
         # unverified = the probe could not see anything and the label is only what
         # the harness expected, which is a claim, not an observation
         "datastore_verified": bool(ds) and not ds.get("mismatch") and ds.get("probed", True) is not False,
-  "datastore_probed": ds.get("probed", True) is not False,
+        "datastore_probed": ds.get("probed", True) is not False,
         "datastore_mismatch": bool(ds.get("mismatch")),
+        # Everything a reader needs to know to call this row a different machine from
+        # the plain one: the variant label, and the artifact overrides behind it.
+        "variant": row_variant(runs[0]),
+        "overrides": sorted({o for r in runs for o in row_overrides(r)}),
+        "talos": (runs[0].get("vm") or {}).get("talos"),
         "os": (runs[0].get("vm") or {}).get("os") or versions.get("os") or "—",
         "kernel": runs[0].get("kernel") or "—",
         "cpus": (runs[0].get("vm") or {}).get("cpus"),
@@ -177,19 +212,32 @@ def pct(value: float | None, base: float | None) -> str:
     return f" ({sign}{delta:.0f}%)"
 
 
-def row_sort_key(r: dict) -> tuple[int, str, str]:
+def row_sort_key(r: dict) -> tuple[int, str, str, str]:
     d = r["distro"]
-    return (ORDER.index(d) if d in ORDER else len(ORDER), d, r["datastore"])
+    # default first, then variants alphabetically: the published table leads with the
+    # pinned configuration and the exploratory rows follow it.
+    return (ORDER.index(d) if d in ORDER else len(ORDER), d,
+            r["variant"] != "default", r["variant"])
+
+
+def row_label(r: dict) -> str:
+    """What goes in the distro cell: the distro, plus the variant if it is not the
+    pinned configuration. A variant row must never look like the ordinary one."""
+    if r.get("variant", "default") == "default":
+        return r["distro"]
+    return f"{r['distro']}·{r['variant']}"
 
 
 def baseline_row(rows: dict[str, dict], baseline: str) -> dict | None:
     """The row percentages are taken against, picked so it cannot depend on the
-    order files happened to sort in when a distro has both a SQLite and an etcd
-    row: most runs first, then etcd, then alphabetical."""
+    order files happened to sort in when a distro has several rows: the pinned
+    configuration first (default variant, most runs, etcd), never an exploratory
+    variant row."""
     cands = [r for r in rows.values() if r["distro"] == baseline]
     if not cands:
         return None
-    cands.sort(key=lambda r: (-r["runs"], not r["datastore"].startswith("etcd"), r["datastore"]))
+    cands.sort(key=lambda r: (r.get("variant", "default") != "default", -r["runs"],
+                              not r["datastore"].startswith("etcd"), r["datastore"]))
     return cands[0]
 
 
@@ -198,7 +246,7 @@ def footer_notes(rows: dict[str, dict], baseline: str, base: dict | None,
     lines: list[str] = []
     if base:
         on = f" on {base['datastore']}" if base["datastore"] != "unknown" else ""
-        lines.append(f"baseline: {baseline}{on}   (percentages are vs the baseline, lower is smaller)")
+        lines.append(f"baseline: {row_label(base)}{on}   (percentages are vs the baseline, lower is smaller)")
     else:
         lines.append(f"incomplete rows: baseline '{baseline}' has no results; showing absolute values only")
 
@@ -213,7 +261,7 @@ def footer_notes(rows: dict[str, dict], baseline: str, base: dict | None,
         counts[r["datastore"]] += 1
     summary = " · ".join(f"{k} ×{v}" for k, v in sorted(counts.items()))
     lines.append(f"datastores observed: {summary}")
-    sqlite_distros = sorted({r["distro"] for r in rows.values() if r["datastore"].startswith("sqlite")})
+    sqlite_distros = sorted({row_label(r) for r in rows.values() if r["datastore"].startswith("sqlite")})
     if sqlite_distros:
         lines.append(f"  the {', '.join(sqlite_distros)} row(s) run that distro's own default backend, which the "
                      "blog's criteria exclude — it ran \"control plane and etcd—or embedded etcd—on each node\" and "
@@ -228,20 +276,43 @@ def footer_notes(rows: dict[str, dict], baseline: str, base: dict | None,
         if absent:
             lines.append("  no etcd-backed row measured yet for: " + ", ".join(absent)
                          + f" — get one with: bench/run.sh --distros={','.join(absent)} --datastore=etcd")
-    # Talos is the one row whose datastore is not an observation: no shell to run the
-    # probe in. Say so instead of letting it look like the other six.
-    unprobed = sorted({r["distro"] for r in rows.values() if not r.get("datastore_probed", True)})
+    # Talos is the row whose datastore may not be an observation: no shell, and the
+    # machine API only tells us as much as it exposes. Say so rather than let it look
+    # like the other six.
+    unprobed = sorted({row_label(r) for r in rows.values() if not r.get("datastore_probed", True)})
     if unprobed:
         lines.append("datastore declared, not probed (no shell into the node): " + ", ".join(unprobed)
                      + " — Talos compiles etcd in and ships no Kine, so that label describes the image")
-    mismatched = [r["distro"] for r in rows.values() if r.get("datastore_mismatch")]
+    mismatched = [row_label(r) for r in rows.values() if r.get("datastore_mismatch")]
     if mismatched:
         lines.append("datastore differed from what this mode asked for, or could not be determined: "
                      + ", ".join(sorted(set(mismatched))))
-    mixed = [r["distro"] for r in rows.values() if r.get("mixed_datastores")]
+    mixed = [row_label(r) for r in rows.values() if r.get("mixed_datastores")]
     if mixed:
         lines.append("ONE distro averaged over two datastores, do not quote these: "
                      + ", ".join(sorted(set(mixed))))
+
+    # Variants: rows that are not the pinned configuration. They belong in the table
+    # (that is the point of measuring them) but never among the ordinary rows, and
+    # never averaged with them.
+    variants = [r for r in rows.values() if r.get("variant", "default") != "default"]
+    if variants:
+        lines.append("variant rows, not the pinned configuration — their own rows, never averaged with the default:")
+        for r in sorted(variants, key=row_sort_key):
+            why = []
+            t = r.get("talos") or {}
+            if r["distro"] == "talos" and t.get("dashboard"):
+                why.append("dashboard " + t["dashboard"]
+                           + (f", kernel args: {t['extra_kernel_args']}"
+                              if t.get("extra_kernel_args") else ""))
+            if r.get("overrides"):
+                why.append("overrides " + ", ".join(r["overrides"]))
+            if t.get("version"):
+                why.append("talos " + t["version"]
+                           + (f" (asked for {t['version_requested']})"
+                              if t.get("version_requested") and t["version_requested"] != t["version"] else ""))
+            lines.append(f"  {row_label(r)}" + (f" ({'; '.join(why)})" if why else ""))
+        lines.append("  publish the pinned comparison alone with: bench/report.py --variant default")
 
     # Say what scraped the data. The stack is pinned, but a hand-started observer
     # is a real possibility and a node_exporter change moves metric names, which
@@ -257,18 +328,18 @@ def footer_notes(rows: dict[str, dict], baseline: str, base: dict | None,
     multi = [r for r in rows.values() if r["runs"] > 1]
     if multi:
         lines.append("averaged over multiple runs: "
-                     + ", ".join(f"{r['distro']} on {r['datastore']} x{r['runs']}" for r in multi))
+                     + ", ".join(f"{row_label(r)} on {r['datastore']} x{r['runs']}" for r in multi))
     run_ids = {rid for r in rows.values() for rid in r["run_ids"]}
     if len(run_ids) > 1:
         lines.append(f"rows come from {len(run_ids)} different runs ({', '.join(sorted(run_ids))}) — "
                      "same host and pinned versions, but not the same hour")
-    missing = [r["distro"] for r in rows.values() if any(r["metrics"][k]["mean"] is None for k, _, _ in METRICS)]
+    missing = [row_label(r) for r in rows.values() if any(r["metrics"][k]["mean"] is None for k, _, _ in METRICS)]
     if missing:
         lines.append(f"incomplete rows (no data for at least one metric): {', '.join(sorted(set(missing)))}")
-    reboots = [r["distro"] for r in rows.values() if r.get("rebooted")]
+    reboots = [row_label(r) for r in rows.values() if r.get("rebooted")]
     if reboots:
         lines.append("REBOOTED during the idle window, do not quote these: " + ", ".join(sorted(set(reboots))))
-    blind = [(r["distro"], r["datastore"], r["up_coverage"]) for r in rows.values()
+    blind = [(row_label(r), r["datastore"], r["up_coverage"]) for r in rows.values()
              if isinstance(r.get("up_coverage"), (int, float)) and r["up_coverage"] < 0.95]
     if blind:
         lines.append("scrape coverage below 95% (averaged over a partly blind window): "
@@ -277,7 +348,7 @@ def footer_notes(rows: dict[str, dict], baseline: str, base: dict | None,
 
 
 def cells(r: dict, base: dict | None, sep: str = " ") -> list[str]:
-    out = [r["distro"], str(r["kubernetes"]), r["datastore"]]
+    out = [row_label(r), str(r["kubernetes"]), r["datastore"]]
     for key, _, kind in METRICS:
         v = r["metrics"][key]["mean"]
         b = base["metrics"][key]["mean"] if base else None
@@ -325,7 +396,7 @@ def render_html(rows: dict[str, dict], baseline: str, datastore_filter: str | No
                for i, c in enumerate(cells(r, base))]
         print("<tr>" + "".join(tds) + "</tr>")
     print("</table>")
-    note = "<p>" + "<br>".join(_html.escape(l) for l in footer_notes(rows, baseline, base)) + "</p>"
+    note = "<p>" + "<br>".join(_html.escape(l) for l in footer_notes(rows, baseline, base, datastore_filter)) + "</p>"
     print(note)
 
 
@@ -342,20 +413,26 @@ def main() -> int:
     ap.add_argument("--require-datastore", choices=["etcd", "sqlite"],
                     help="fail if any row in the table runs something else — use it before "
                          "publishing a table that claims to be like-for-like")
+    ap.add_argument("--variant", default="any",
+                    help="'default' for the pinned configuration only (what you publish), 'any' (default) to "
+                         "also show variant rows, or an exact variant label")
     args = ap.parse_args()
 
     want = [d.strip() for d in args.distros.split(",")] if args.distros else None
-    raw = load(args.results, args.run_id, want, args.datastore)
+    raw = load(args.results, args.run_id, want, args.datastore, args.variant)
     if not raw:
         hint = f" in {args.results}"
         if args.datastore != "any":
             hint += f" with a {args.datastore}-backed datastore"
+        if args.variant not in ("any",):
+            hint += f" as variant '{args.variant}'"
         print(f"no results{hint} — run: make bench-suite", file=sys.stderr)
         return 1
-    rows = {f"{k[0]}|{k[1]}": aggregate(runs) for k, runs in raw.items()}
+    # Key includes the variant: two rows of one distro must stay addressable apart.
+    rows = {f"{k[0]}|{k[1]}|{k[2]}": aggregate(runs) for k, runs in raw.items()}
 
     if args.require_datastore:
-        bad = sorted({f"{r['distro']} on {r['datastore']}" for r in rows.values()
+        bad = sorted({f"{row_label(r)} on {r['datastore']}" for r in rows.values()
                       if not r["datastore"].startswith(args.require_datastore)})
         if bad:
             print(f"--require-datastore {args.require_datastore}: these rows are not {args.require_datastore}: "
@@ -365,11 +442,11 @@ def main() -> int:
     if args.format == "json":
         print(json.dumps(rows, indent=2, sort_keys=True))
     elif args.format == "markdown":
-        print(render_markdown(rows, args.baseline))
+        print(render_markdown(rows, args.baseline, args.datastore))
     elif args.format == "html":
-        render_html(rows, args.baseline)
+        render_html(rows, args.baseline, args.datastore)
     else:
-        print(render_text(rows, args.baseline))
+        print(render_text(rows, args.baseline, args.datastore))
     return 0
 
 

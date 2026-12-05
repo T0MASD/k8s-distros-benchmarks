@@ -53,9 +53,12 @@ talos_server_version() { # the tag the node reports for itself, e.g. v1.14.7
 # Kernel command line for a metal install lives in the *installer image*, built
 # from an Image Factory schematic — not in the machine config (since 1.14 the two
 # are mutually exclusive). console=ttyS0 makes an unbootable node diagnosable,
-# talos.dashboard.disabled=1 is the deviation Sidero themselves make.
+# talos.dashboard.disabled=1 is the deviation Sidero themselves make, and it is the
+# one that costs memory, so it is measured rather than assumed (see talos_dashboard).
+talos_kernel_args() { printf '%s' "${BENCH_TALOS_EXTRA_KERNEL_ARGS:-console=ttyS0,talos.dashboard.disabled=1}"; }
+
 talos_schematic_installer() {
-  local args="${BENCH_TALOS_EXTRA_KERNEL_ARGS:-console=ttyS0,talos.dashboard.disabled=1}"
+  local args; args="$(talos_kernel_args)"
   local json
   json="$(printf '%s' "$args" | tr ',' '\n' | jq -R 'select(length>0)' \
           | jq -s '{customization:{extraKernelArgs:.}}')" || return 1
@@ -95,14 +98,32 @@ phase_install() {
   fi
 
   TALOS_IMG_USED="${TALOS_INSTALLER_IMAGE}"
+  TALOS_ARGS_USED=""
   if [ "${BENCH_TALOS_USE_FACTORY:-1}" = 1 ]; then
     if factory_img="$(talos_schematic_installer)"; then
       TALOS_IMG_USED="$factory_img"
-      log "talos: installing via Image Factory schematic (kernel args: ${BENCH_TALOS_EXTRA_KERNEL_ARGS:-console=ttyS0,talos.dashboard.disabled=1})"
+      TALOS_ARGS_USED="$(talos_kernel_args)"
+      log "talos: installing via Image Factory schematic (kernel args: $TALOS_ARGS_USED)"
     else
       warn "talos: Image Factory unreachable — installing from ${TALOS_INSTALLER_IMAGE}, so the local dashboard stays enabled and there is no serial output. The report will still be correct, but this row deviates from Sidero's own run."
     fi
+  else
+    warn "talos: Image Factory skipped (BENCH_TALOS_USE_FACTORY=0) — installing from ${TALOS_INSTALLER_IMAGE}, so the local dashboard stays enabled and there is no serial output."
   fi
+  # Whether the dashboard runs is recorded, not inferred: it is a live process, it is
+  # the deviation Sidero call out, and "did we ask for it" is not the same question as
+  # "did the node get it" — the factory fallback above is exactly the case where the
+  # two come apart.
+  case ",${TALOS_ARGS_USED// /}," in
+    *,talos.dashboard.disabled=1,*) TALOS_DASHBOARD=off ;;
+    *)                              TALOS_DASHBOARD=on ;;
+  esac
+
+  # variant_suffix below reads these back from the record rather than re-deriving them,
+  # so the label cannot drift away from the node that was measured.
+  record_meta talos "$(jq -n --arg a "$TALOS_ARGS_USED" --arg i "$TALOS_IMG_USED" \
+        --arg d "$TALOS_DASHBOARD" --arg v "$(lock_get TALOS_VERSION)" \
+    '{talos_extra_kernel_args:$a, installer_image:$i, talos_dashboard:$d, talos_version_used:$v}')"
 
   log "talos: generating machine config (Kubernetes ${K8S_VERSION}, Talos ${TALOS_VERSION})"
   # slirp gives the guest 10.0.2.15; the API server must advertise an address the
@@ -224,8 +245,63 @@ phase_install() {
     || die "talos: could not repoint the kubeconfig at 127.0.0.1:$api"
 }
 
+variant_suffix() { # distro — see lib.sh:variant_parts
+  # Read back what was recorded about this node, so the label describes the machine
+  # and not the request. An absent record (a --no-reset re-measure of an old state
+  # dir) falls back to what this process would have asked for.
+  local dash; dash="$(meta_get talos talos_dashboard)"
+  if [ -z "$dash" ]; then
+    case ",$(talos_kernel_args)," in
+      *,talos.dashboard.disabled=1,*) dash=off ;;
+      *)                              dash=on ;;
+    esac
+  fi
+  if [ "$dash" = on ]; then printf 'dashboard-on\n'; fi
+  # Version, from the node outward: what it reports about itself beats what this run
+  # asked for, which beats what the lock pins. A row labelled as a beta because a flag
+  # said so, while the machine is actually the pinned release, is the same lie in the
+  # other direction as a stale ISO symlink.
+  local seen declared
+  seen="$(meta_get talos talos_version)"                      # talosctl version, from the node
+  [ -n "$seen" ] || seen="$(meta_get talos talos_version_used)"
+  [ -n "$seen" ] || seen="$(lock_get TALOS_VERSION)"
+  declared="$(lock_declared TALOS_VERSION)"
+  if [ "$seen" != "$declared" ]; then printf 'talos-%s\n' "$seen"; fi
+}
+
+# There is no shell to ssh into, but the machine API reads files, which is enough to
+# answer the datastore question instead of asserting it: the etcd appliance keeps a
+# real member directory, and the image carries no Kine binary at all, so there is no
+# SQLite path that could be confused with it. Empty output means "could not tell", and
+# record_datastore then records unknown/probed=false rather than the expected label.
+# provision.sh calls this through the distro_datastore_probe hook when a leg defines it.
+distro_datastore_probe() {
+  if tl ls /var/lib/etcd/member/snap >/dev/null 2>&1; then
+    printf 'ETCD_APPLIANCE\n'
+    printf 'ETCD_MEMBER_DIR:/var/lib/etcd/member/snap\n'
+  fi
+}
+
 phase_ready_check() {
   wait_node_ready talos || return 1
+  # Ask the node what it booted with. A disk re-measured with --no-reset carries the
+  # kernel arguments of whoever installed it, which may not be what this run asked
+  # for, and the dashboard being on or off is worth getting right precisely because
+  # it changes the numbers.
+  local cmdline dash
+  if cmdline="$(tl read /proc/cmdline 2>/dev/null)" && [ -n "$cmdline" ]; then
+    case " $cmdline " in
+      *" talos.dashboard.disabled=1 "*) dash=off ;;
+      *)                               dash=on ;;
+    esac
+    if [ -n "$(meta_get talos talos_dashboard)" ] && [ "$(meta_get talos talos_dashboard)" != "$dash" ]; then
+      warn "talos: the node reports dashboard=$dash but this run asked for $(meta_get talos talos_dashboard) — believing the node (cmdline: $cmdline)"
+      record_meta talos "$(jq -n --arg d "$dash" '{talos_dashboard:$d}')"
+    fi
+    record_meta talos "$(jq -n --arg c "$cmdline" '{talos_cmdline:$c}')"
+  else
+    warn "talos: could not read /proc/cmdline over the API — the dashboard state stays as recorded at install time"
+  fi
   # the OS version and the Kubernetes version are different facts: `talosctl
   # version` reports Talos itself, the kubelet reports Kubernetes. Recording the
   # first in the second slot makes the parity check compare v1.14.7 against the

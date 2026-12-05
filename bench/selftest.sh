@@ -112,6 +112,72 @@ fi
 rm -rf "$dsdir"
 log "selftest: distro+datastore row keying and the --require-datastore gate both behave"
 
+# ---------------------------------------------------------------------------
+# variants: two Talos rows are two machines
+# ---------------------------------------------------------------------------
+# The dashboard is a running process and an overridden version is a different build,
+# so a "talos" row averaged across dashboard-on, dashboard-off and a beta describes a
+# machine that has never existed. Same failure shape as the datastore above, which is
+# why it is keyed the same way — and the fixture checks that two runs of the *same*
+# variant still average, or the mechanism would just be a way to hide replicate runs.
+ds_case 'etcd (appliance service)' 'ETCD_APPLIANCE
+ETCD_MEMBER_DIR:/var/lib/etcd/member/snap'
+vdir="$(mktemp -d)"
+mk_v_row() { # distro variant filename [dashboard]
+  jq -n --arg d "$1" --arg v "$2" --arg dash "${4:-off}" \
+    '{distro:$d, run_id:"fixture", variant:$v, provenance:{overrides:[]},
+      metrics:{mem_bytes:1000, cpu_percent:1, disk_io_bytes:1, net_bytes:1,
+               disk_used_bytes:1, disk_size_bytes:1},
+      datastore:{label:"etcd (appliance service)", mode:"default", mismatch:false, probed:true},
+      continuity:{up_coverage:1, samples:10, rebooted:false},
+      vm:{os:"talos", cpus:2, memory_mb:4096,
+          talos:{dashboard:$dash, version_used:"v1.14.7",
+                 extra_kernel_args:(if $dash == "on" then "console=ttyS0" else "console=ttyS0,talos.dashboard.disabled=1" end)}},
+      window:{minutes:60}, versions:{kubernetes:"v1.37.3"}}' > "$vdir/$3.json"
+}
+mk_v_row talos default          talos-a
+mk_v_row talos default          talos-b
+mk_v_row talos dashboard-on     talos-dash on
+mk_v_row talos talos-v1.15.0-beta.0 talos-beta
+[ "$("$BENCH_DIR/report.py" --results "$vdir" --format json | jq 'length')" = "3" ] \
+  || die "selftest: talos default/dashboard-on/beta must be three rows, report.py merged them"
+[ "$("$BENCH_DIR/report.py" --results "$vdir" --format json | jq '[.[] | select(.distro=="talos" and .variant=="default")][0].runs')" = "2" ] \
+  || die "selftest: two runs of the SAME variant still average into one row"
+[ "$("$BENCH_DIR/report.py" --results "$vdir" --variant default --format json | jq 'length')" = "1" ] \
+  || die "selftest: --variant default must publish only the pinned configuration"
+"$BENCH_DIR/report.py" --results "$vdir" --format markdown | grep -q 'talos·dashboard-on' \
+  || die "selftest: a variant row must be visibly a variant in the table, not plain 'talos'"
+# The footnote states the deviation from the node's own record, not from the label.
+"$BENCH_DIR/report.py" --results "$vdir" --format markdown \
+  | grep -q 'talos·dashboard-on (dashboard on (kernel args: console=ttyS0)' \
+  || die "selftest: the variant footnote must say dashboard on and quote the kernel args"
+"$BENCH_DIR/report.py" --results "$vdir" --format markdown | grep -q 'publish the pinned comparison alone' \
+  || die "selftest: variant rows need a footnote saying how to publish the pinned run alone"
+# A row written before variants existed has no field and is the default configuration.
+jq 'del(.variant)' "$vdir/talos-a.json" > "$vdir/legacy.json" && rm "$vdir/talos-a.json"
+[ "$("$BENCH_DIR/report.py" --results "$vdir" --variant default --format json | jq 'length')" = "1" ] \
+  || die "selftest: rows without a variant field must read as 'default', not vanish"
+rm -rf "$vdir"
+log "selftest: variant row keying, --variant default and the legacy-row default all behave"
+
+# ---------------------------------------------------------------------------
+# BENCH_OVERRIDE_<KEY> — an exploratory row without rewriting the lock
+# ---------------------------------------------------------------------------
+(
+  locked="$(lock_get TALOS_VERSION)"
+  [ "$(BENCH_OVERRIDE_TALOS_VERSION=v1.15.0-beta.0 lock_get TALOS_VERSION)" = "v1.15.0-beta.0" ] \
+    || exit 1
+  [ "$(BENCH_OVERRIDE_TALOS_VERSION=v1.15.0-beta.0 lock_declared TALOS_VERSION)" = "$locked" ] \
+    || exit 1     # provenance must still be able to see what was actually pinned
+  [ "$(BENCH_OVERRIDE_TALOS_VERSION=v1.15.0-beta.0 active_overrides)" = "TALOS_VERSION=v1.15.0-beta.0" ] \
+    || exit 1
+  # An override for something that is not a lock key must be refused, not applied:
+  # unrestricted indirection in require_versions would happily overwrite PATH.
+  [ "$(BENCH_OVERRIDE_NOT_A_KEY=x require_versions 2>/dev/null; printf '%s' "${NOT_A_KEY:-unset}")" = "unset" ] \
+    || exit 1
+) || die "selftest: BENCH_OVERRIDE_<KEY> does not behave (lock_get/lock_declared/active_overrides)"
+log "selftest: version overrides reach lock_get, leave the lock intact, and refuse unknown keys"
+
 PROM_URL="${BENCH_PROM_URL:-http://127.0.0.1:9090}"
 NAME="${1:-k3s}"
 WINDOW="${BENCH_SELFTEST_WINDOW:-2}"      # minutes of real data to accumulate

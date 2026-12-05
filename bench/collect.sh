@@ -165,6 +165,10 @@ ne_running="$(curl -fsSL --max-time 30 --data-urlencode 'query=node_exporter_bui
 [ -n "$ne_running" ] || ne_running=unknown
 
 coverage="$(awk -F'\t' '$1=="scrape_coverage"{print $2}' "$metrics_tsv")"
+# Overrides are part of the row, not just the log: a number measured on an overridden
+# artifact has to say so where it is read.
+overrides_json="$(active_overrides | jq -R -s 'split("\n") | map(select(length > 0))')"
+
 case "${coverage:-}" in
   ""|null) die "$DISTRO: Prometheus never saw node-exporter during the window — check 'make bench-observe' and $(state_dir "$DISTRO")/serial.log" ;;
 esac
@@ -200,9 +204,15 @@ jq -n \
   --arg kernel "$kernel" \
   --arg prom_running "$prom_running" --arg grafana_running "$grafana_running" \
   --arg ne_running "$ne_running" \
+  --argjson overrides "$overrides_json" \
   '{
      distro: $distro,
      run_id: $run_id,
+     # report.py keys on (distro, datastore, variant). Two Talos rows — dashboard on and
+     # dashboard off, or 1.14 and a beta — are two systems, and one averaged row built
+     # from both would describe neither.
+     variant: ($meta[0].variant // "default"),
+     provenance: { overrides: $overrides, lock_resolved_at: ($lock[0].resolved_at // null) },
      window: {start: $start, end: $end, minutes: $minutes},
      metrics: $m[0],
      kernel: $kernel,
@@ -220,7 +230,19 @@ jq -n \
                   and $m[0].boot_time_min != $m[0].boot_time_max),
        uptime_seconds: ($end_epoch - $m[0].boot_time_min)
      },
-     vm: {memory_mb: $meta[0].memory_mb, cpus: $meta[0].cpus, boot: $meta[0].boot},
+     vm: {memory_mb: $meta[0].memory_mb, cpus: $meta[0].cpus, boot: $meta[0].boot}
+         # What the Talos node actually ran, only for the row that is Talos: the
+         # dashboard state we read back from its own kernel command line, and the
+         # installer it came from. This is what the variant label is built from, so
+         # the table can show the evidence rather than just the label.
+         + (if ($meta[0].talos_dashboard // null) != null then {talos: {
+              dashboard: $meta[0].talos_dashboard,
+              cmdline: ($meta[0].talos_cmdline // null),
+              version: ($meta[0].talos_version // $meta[0].talos_version_used // null),
+              version_requested: ($meta[0].talos_version_used // null),
+              installer_image: ($meta[0].installer_image // null),
+              extra_kernel_args: ($meta[0].talos_extra_kernel_args // null)
+            }} else {} end),
      # Copied straight out of what provisioning observed. report.py keys rows on
      # this, so a distro measured on SQLite and the same distro measured on etcd
      # cannot be averaged into one row by accident.

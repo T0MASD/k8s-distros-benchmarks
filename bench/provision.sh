@@ -59,6 +59,11 @@ for a in "$@"; do
 done
 valid_distro "$DISTRO" || usage
 
+if [ -n "$(active_overrides)" ]; then
+  warn "$DISTRO: version overrides active: $(active_overrides | paste -sd' ' -)"
+  warn "  versions.lock.json is untouched; the row records lock vs used, and report.py keeps it as its own variant row"
+fi
+
 RUN_ID="${BENCH_RUN_ID:-$(runid)}"
 log "provisioning $DISTRO (run $RUN_ID)"
 
@@ -120,15 +125,14 @@ record_installed_versions() { # distro installer-version running-kubelet-version
 # belongs in the record and on the page, not in a comment in a script that may or
 # may not still be true (two of those comments were wrong when this was written).
 record_datastore() { # distro
-  local d="$1" expect probe="" label detail mismatch=false script
+  local d="$1" expect probe="" label detail mismatch=false probed=true script
   expect="$(datastore_expect "$d")"
   script="$(datastore_probe_cmd)"
 
-  if [ "$(distro_os "$d")" = talos ]; then
-    # No ssh into Talos, and no second possibility to check either: etcd is
-    # compiled into the Talos binary and there is no Kine path to fall back on.
-    label="$expect"
-    detail="declared, not probed: Talos ships etcd as an appliance service and cannot use Kine"
+  if declare -F distro_datastore_probe >/dev/null 2>&1; then
+    # A distro with no ssh (Talos) can still answer through its own API; see
+    # bench/provision/talos.sh. Same tokens, same classifier.
+    probe="$(distro_datastore_probe 2>/dev/null || true)"
   else
     # vm_run elevates on Ubuntu only; Kairos needs its own sudo for the root-owned
     # database files, otherwise the probe cannot see them and says nothing.
@@ -136,29 +140,42 @@ record_datastore() { # distro
       ubuntu) probe="$(vm_run "$d" "$script" 2>/dev/null || true)" ;;
       *)      probe="$(vm_run "$d" "sudo -n bash -c $(printf '%q' "$script")" 2>/dev/null || true)" ;;
     esac
-    label="$(classify_datastore "$probe")"
-    # Reuse the probe we already ran — a second ssh round-trip to re-collect the same
-    # evidence would also risk seeing a different answer if the node changed under us.
-    detail="$(printf '%s\n' "$probe" | grep -v '^[[:space:]]*$' | tr '\n' ' ' | sed 's/ *$//')"
-    [ -n "$detail" ] || detail="probe found no positive evidence"
-    if [ "$label" = unknown ]; then
-      # Stay unknown. Writing down the expectation here would put a datastore in the
-      # table that nobody observed, and "etcd" is exactly the word a reader skims.
-      mismatch=true
-      warn "$d: could not tell what datastore is running — recording 'unknown' (expected '$expect')"
-    elif [ "$(datastore_kind "$label")" != "$(datastore_kind "$expect")" ]; then
-      # Only engine disagreements warn; the parenthetical prose in a label is not
-      # something the probe can confirm (see datastore_kind).
-      mismatch=true
-      warn "$d: datastore is '$label' but '$expect' was expected in '$DATASTORE' mode — probe said: $detail"
-    fi
+  fi
+  label="$(classify_datastore "$probe")"
+  # Reuse the probe we already ran — a second round-trip to re-collect the same
+  # evidence would also risk seeing a different answer if the node changed under us.
+  detail="$(printf '%s\n' "$probe" | grep -v '^[[:space:]]*$' | tr '\n' ' ' | sed 's/ *$//')"
+  [ -n "$detail" ] || detail="probe found no positive evidence"
+  if [ "$label" = unknown ]; then
+    # Stay unknown. Writing down the expectation here would put a datastore in the
+    # table that nobody observed, and "etcd" is exactly the word a reader skims.
+    mismatch=true; probed=false
+    warn "$d: could not tell what datastore is running — recording 'unknown' (expected '$expect')"
+  elif [ "$(datastore_kind "$label")" != "$(datastore_kind "$expect")" ]; then
+    # Only engine disagreements warn; the parenthetical prose in a label is not
+    # something the probe can confirm (see datastore_kind).
+    mismatch=true
+    warn "$d: datastore is '$label' but '$expect' was expected in '$DATASTORE' mode — probe said: $detail"
   fi
 
   record_meta "$d" "$(jq -n --arg l "$label" --arg x "$detail" --arg e "$expect" --arg m "$DATASTORE" \
-        --argjson v "$mismatch" --argjson p "$( [ "$(distro_os "$d")" = talos ] && echo false || echo true )" \
+        --argjson v "$mismatch" --argjson p "$probed" \
     '{datastore_label:$l, datastore_detail:$x, datastore_expected:$e,
       datastore_mode:$m, datastore_mismatch:$v, datastore_probed:$p}')"
-  log "$d: datastore $label (mode: $DATASTORE)"
+  log "$d: datastore $label (mode: $DATASTORE)$([ "$probed" = true ] || printf ', not probed')"
+}
+
+record_variant() { # distro
+  local d="$1" label
+  label="$(variant_label "$d")"
+  record_meta "$d" "$(jq -n --arg v "$label" '{variant:$v}')"
+  if [ "$label" != "$VARIANT_DEFAULT" ]; then
+    log "  $d: variant '$label' — report.py keeps this a separate row, never averaged with the default one"
+    while IFS= read -r kv; do
+      [ -n "$kv" ] || continue
+      log "  $d: override ${kv%%=*}: lock says '$(lock_declared "${kv%%=*}")', this row uses '${kv#*=}'"
+    done < <(active_overrides)
+  fi
 }
 
 # ---------------------------------------------------------------------------
@@ -233,6 +250,7 @@ esac
 
 phase_ready_check || die "$DISTRO: never reached Ready"
 record_datastore "$DISTRO"
+record_variant "$DISTRO"
 apply_node_exporter "$DISTRO"
 publish_target "$DISTRO"
 mark_ready "$DISTRO"
