@@ -57,6 +57,10 @@ SSH_USER_KAIROS=kairos
 # ---------------------------------------------------------------------------
 log()  { printf '[%s] %s\n' "$(date +%H:%M:%S)" "$*"; }
 warn() { printf '[%s] warn: %s\n' "$(date +%H:%M:%S)" "$*" >&2; }
+# err is for something that failed but does not end the run — a distro whose leg
+# died, say. die is fatal, err is loud and keeps going; keeping them distinct is
+# what lets a suite report "4 of 7 measured" instead of pretending nothing broke.
+err()  { printf '[%s] ERROR: %s\n' "$(date +%H:%M:%S)" "$*" >&2; }
 die()  { printf '[%s] error: %s\n' "$(date +%H:%M:%S)" "$*" >&2; exit 1; }
 
 need_cmd() {

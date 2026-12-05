@@ -122,16 +122,38 @@ idle_and_collect() {
 # the suite
 # ---------------------------------------------------------------------------
 started=$SECONDS
+ok=()
+failed=()
 for run_n in $(seq 1 "$RUNS"); do
   if [ "$PARALLEL" = 1 ]; then
-    for d in "${SELECTED[@]}"; do provision_one "$d"; done
-    pids=()
-    for d in "${SELECTED[@]}"; do idle_and_collect "$d" "$run_n" & pids+=("$!"); done
-    for p in "${pids[@]}"; do wait "$p" || die "a parallel collect failed"; done
+    provisioned=()
+    for d in "${SELECTED[@]}"; do
+      if provision_one "$d"; then provisioned+=("$d"); else failed+=("run $run_n: $d (provision)"); fi
+    done
+    declare -A legpid=()
+    for d in "${provisioned[@]}"; do
+      idle_and_collect "$d" "$run_n" & legpid["$d"]=$!
+    done
+    for d in "${!legpid[@]}"; do
+      # wait on each leg by pid so the failure names the distro rather than
+      # reporting that some background job died
+      if wait "${legpid[$d]}"; then ok+=("$d"); else failed+=("run $run_n: $d (collect)"); fi
+    done
+    unset legpid
   else
     for d in "${SELECTED[@]}"; do
-      provision_one "$d"
-      idle_and_collect "$d" "$run_n"
+      # One distro failing must not cost the whole night. A leg that cannot install
+      # is a finding about that distro; abandoning the suite throws away the rows of
+      # every distro that was fine, and the fix is usually minutes while the lost
+      # measurements are hours. Failures are recorded, reported at the end, and
+      # reflected in the exit status.
+      if provision_one "$d" && idle_and_collect "$d" "$run_n"; then
+        ok+=("$d")
+      else
+        failed+=("run $run_n: $d")
+        err "$d: leg failed (run $run_n) — continuing; the reason is in the log above, and bench/vm.sh logs $d has the VM's side"
+        "$BENCH_DIR/vm.sh" down "$d" >/dev/null 2>&1 || true
+      fi
       [ "$TEARDOWN" = 1 ] && "$BENCH_DIR/vm.sh" down "$d"
     done
   fi
@@ -145,4 +167,13 @@ log "suite finished in $(dur "$((SECONDS - started))")"
 echo
 "$BENCH_DIR/report.py" --results "$RESULTS_DIR" --run-id "$RUN_ID" --baseline kubeadm
 echo
+
+if [ "${#failed[@]}" -gt 0 ]; then
+  err "${#failed[@]} leg(s) produced no row: ${failed[*]}"
+  # the point of naming them is to make the retry a copy-paste
+  retry="$(printf '%s\n' "${failed[@]}" | sed 's/^run [0-9]*: //' | sort -u | paste -sd, -)"
+  log "retry just those: bench/run.sh --distros=$retry"
+  exit 1
+fi
+log "all ${#SELECTED[@]} distros measured (${#ok[@]} leg(s) across $RUNS run(s))"
 log "markdown version: bench/report.py --format markdown"

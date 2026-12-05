@@ -11,8 +11,15 @@ phase_pre() {
 
 phase_install() {
   local d=canonical
+  # The install is its own step, because its failure means something completely
+  # different from a bootstrap failure: Canonical names the k8s snap's tracks
+  # "<minor>-classic" and does not publish every minor at every risk, so a channel
+  # that looks right can simply not exist. bench/resolve-versions.sh queries the
+  # store for the real list; CANONICAL_K8S_RISK in versions.conf is how you accept
+  # candidate rather than measuring a minor behind the pin.
+  vm_run "$d" "set -e; snap install k8s --classic --channel=${CANONICAL_K8S_CHANNEL}" \
+    || die "$d: 'snap install k8s --channel=${CANONICAL_K8S_CHANNEL}' failed — Canonical's tracks are <minor>-classic and not every minor exists at every risk (bench/resolve-versions.sh --print shows where the channel came from)"
   vm_run "$d" "set -e
-    snap install k8s --classic --channel=${CANONICAL_K8S_CHANNEL}
     k8s bootstrap
     timeout 900 k8s status --wait-ready || true
   " || die "$d: canonical kubernetes bootstrap failed ($(state_dir "$d")/serial.log)"

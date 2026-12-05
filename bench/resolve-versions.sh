@@ -153,7 +153,30 @@ r_k8s_minor() { printf 'v%s' "$KM"; }
 r_k3s()  { github_tags k3s-io/k3s        "^v${KM}\.[0-9]+\+k3s[0-9]+$"; }
 r_k0s()  { github_tags k0sproject/k0s    "^v${KM}\.[0-9]+\+k0s\.[0-9]+$"; }
 r_rke2() { github_tags rancher/rke2      "^v${KM}\.[0-9]+\+rke2r[0-9]+$"; }
-r_snap() { printf '%s/stable' "$KM"; }
+# Canonical names the k8s snap's tracks "<minor>-classic" and does not publish
+# every minor on every risk — 1.37 was on candidate and edge while 1.37/stable did
+# not exist at all, so `snap install --channel=1.37/stable` died halfway through a
+# leg with "not available on 1.37/stable". Ask the store which channels exist and
+# choose from those: the pinned minor if it has one at the wanted risk, otherwise
+# the newest that does (and the report then shows Canonical running behind the
+# pin, which is the honest outcome rather than a silent downgrade).
+CANONICAL_RISK="${CANONICAL_K8S_RISK:-stable}"
+r_canonical_channel() {
+  local tracks exact newest
+  tracks="$(curl -fsSL --max-time "${RESOLVE_TIMEOUT:-25}" \
+              'https://api.snapcraft.io/v2/snaps/info/k8s?fields=channel-map' \
+              -H 'Snap-Device-Series: 16' 2>/dev/null \
+            | jq -r --arg risk "$CANONICAL_RISK" \
+                '.["channel-map"][] | select(.channel.risk == $risk) | .channel.track' \
+            | sort -u)"
+  [ -n "$tracks" ] || return 1
+  exact="$(printf '%s\n' "$tracks" | grep -xE "${KM}-classic|${KM}" | head -1)"
+  if [ -n "$exact" ]; then printf '%s/%s' "$exact" "$CANONICAL_RISK"; return 0; fi
+  newest="$(printf '%s\n' "$tracks" | sed 's/-classic$//' | grep -E '^[0-9]+\.[0-9]+$' | sort -V | tail -1)"
+  [ -n "$newest" ] || return 1
+  exact="$(printf '%s\n' "$tracks" | grep -xE "${newest}-classic|${newest}" | head -1)"
+  printf '%s/%s' "$exact" "$CANONICAL_RISK"
+}
 r_kubelet() { github_tags siderolabs/kubelet "^v${KM}\.[0-9]+$"; }
 
 set_val K8S_MINOR          "${KM}"             ""
@@ -162,7 +185,16 @@ set_val K8S_VERSION        ""                   r_k8s_full
 set_val K3S_VERSION        "${K3S_VERSION:-auto}"    r_k3s
 set_val K0S_VERSION        "${K0S_VERSION:-auto}"    r_k0s
 set_val RKE2_VERSION       "${RKE2_VERSION:-auto}"   r_rke2
-set_val CANONICAL_K8S_CHANNEL "${CANONICAL_K8S_CHANNEL:-auto}" r_snap
+set_val CANONICAL_K8S_CHANNEL "${CANONICAL_K8S_CHANNEL:-auto}" r_canonical_channel
+# "resolved live" is true but not informative here: name the channel and why, so a
+# row measured a minor behind the pin traces back to the store's own list.
+case "${RES[CANONICAL_K8S_CHANNEL]}" in
+  "${KM}-classic/"*|"${KM}/"*)
+    SRC[CANONICAL_K8S_CHANNEL]="snapcraft channel-map, ${CANONICAL_RISK} channel for ${KM}" ;;
+  *)
+    SRC[CANONICAL_K8S_CHANNEL]="snapcraft channel-map, newest ${CANONICAL_RISK} track (Canonical has none for ${KM})"
+    warn "Canonical has no ${CANONICAL_RISK} channel for Kubernetes ${KM}: measuring ${RES[CANONICAL_K8S_CHANNEL]} instead. The report prints the version it actually ran; CANONICAL_K8S_RISK=candidate in versions.conf waits for the exact minor." ;;
+esac
 set_val KUBELET_IMAGE_TAG  ""                   r_kubelet
 
 # apt repo for kubeadm/kubelet/kubectl from the Kubernetes-owned pkgs.k8s.io pool
