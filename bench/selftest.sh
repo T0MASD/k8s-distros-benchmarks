@@ -23,6 +23,10 @@ set -euo pipefail
 require_versions
 need_cmd python3 jq curl
 
+# Cheap, and it catches a class of bug nothing else can see: the dashboard and
+# collect.sh filtering the same series differently.
+python3 "$BENCH_DIR/check-queries.py"
+
 PROM_URL="${BENCH_PROM_URL:-http://127.0.0.1:9090}"
 NAME="${1:-k3s}"
 WINDOW="${BENCH_SELFTEST_WINDOW:-2}"      # minutes of real data to accumulate

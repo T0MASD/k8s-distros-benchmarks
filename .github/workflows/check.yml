@@ -26,6 +26,8 @@ jobs:
         run: shellcheck -S warning bench/*.sh bench/provision/*.sh
       - name: Python
         run: python3 -m py_compile bench/report.py bench/observe/fake-exporter.py
+      - name: Dashboard matches the queries that produce the table
+        run: python3 bench/check-queries.py
       - name: Generated files are not committed
         run: |
           for f in versions.env versions.lock.json; do

@@ -14,15 +14,27 @@ talos      v1.37.3      1.0 GiB (-6%) 1.9% (+4%) 620 MiB (-48%) ...
 
 ## What is measured
 
-Five metrics, averaged or totalled over the idle window, exactly as the blog did:
+The blog's five metrics, averaged or totalled over the idle window, with disk
+split into two columns (see below), all from `bench/collect.sh`:
 
-| Metric | PromQL source |
+| Column | PromQL source |
 |---|---|
-| Memory in use | `MemTotal − MemFree − Buffers − Cached`, averaged |
-| CPU busy | `increase(node_cpu_seconds_total{mode=~"system\|user"}) / increase(all) × 100` |
-| Disk I/O | `increase(read_bytes) + increase(written_bytes)` |
-| Network I/O | `increase(receive) + increase(transmit)`, virtual interfaces excluded |
-| Disk usage | filesystem size across the mounts that hold the install |
+| Memory | `avg_over_time(MemTotal) − avg_over_time(MemFree) − avg_over_time(Buffers) − avg_over_time(Cached)` — the blog's definition of "in use" |
+| CPU | `sum(increase(node_cpu_seconds_total{mode=~"system\|user"}[W])) / sum(increase(node_cpu_seconds_total[W])) × 100`, averaged over the window |
+| Disk I/O | `sum(increase(node_disk_read_bytes_total[W]) + increase(node_disk_written_bytes_total[W]))` |
+| Network | the same for `node_network_{receive,transmit}_bytes_total`, with `NET_DEV` excluding `lo`, veth, CNI and tap interfaces so pod traffic is not counted as node traffic |
+| Disk used | `sum(node_filesystem_size_bytes − node_filesystem_avail_bytes)` over the mounts an install occupies |
+| Filesystem | `sum(node_filesystem_size_bytes)` over those same mounts |
+
+Both disk columns are reported because they answer different questions and only
+one of them is the blog's: bytes actually occupied, versus the size of the
+partition the distro carved out. On an immutable base the second can dwarf the
+first — Kairos reports 124 GB of filesystem for a 6.4 GB install — and the blog
+itself was bitten by summing the wrong mounts, so `FS_MOUNTS` in `collect.sh` is
+an explicit allowlist of mounts (`/`, `/var`, `/oem`, `/system/state`, …) with
+pseudo-filesystems (`tmpfs`, `overlay`, `squashfs`, `erofs`, …) excluded. Grafana
+renders the identical selectors, and `bench/check-queries.py` fails if the two
+ever drift apart.
 
 Plus continuity checks the blog could not make, which are enforced rather than
 merely printed: if `node_boot_time_seconds` changes inside the window the node
