@@ -1,8 +1,16 @@
 # shellcheck shell=bash
-# Kairos — a meta-distribution: an immutable Ubuntu-derived base (Hadron) plus the
-# bundled k3s. The ISO comes pre-flavoured from upstream
-# (…-standard-amd64-generic-vX-k3sv1.37.y+k3s1.iso), so the Kubernetes version is
-# fixed by which ISO we fetched, not by us; it is recorded from the asset name.
+# Kairos — a meta-distribution: an immutable base OS plus a bundled Kubernetes, both
+# baked into the ISO upstream ships (…-standard-amd64-generic-vX-k3sv1.37.y+k3s1.iso),
+# so the Kubernetes version is fixed by which ISO we fetched, not by us; it is recorded
+# from the asset name and then checked against the node.
+#
+# The base OS is Hadron, and that is worth stating because it changed recently enough
+# to matter when comparing against anyone's numbers: Hadron is the Kairos team's own
+# from-scratch distribution (musl + systemd, vanilla kernel, no package manager), not a
+# repackaged Ubuntu or Alpine, and since v4.4.0 every standard amd64 ISO in the release
+# is a Hadron one — there is no other base to choose. The Sidero post measured Kairos in
+# July 2025, when a release shipped ~90 ISOs across Alpine/Ubuntu/Debian/etc with k3s
+# 1.30-1.32, so its Kairos row and this one are not the same operating system.
 #
 # Boot flow: live ISO → explicit install to disk → reboot into the installed
 # system. Measuring the live ISO would be flat wrong — it runs from a RAM overlay,
@@ -24,6 +32,54 @@
 # localhost:8080), so every k3s call on Kairos goes through sudo. Verified with
 # sudo, the node is Ready; without it the leg waits for a Ready that it cannot see.
 guest_kubectl() { printf 'sudo k3s kubectl'; }
+
+# What the ISO's own name claims about it. Two naming shapes exist upstream:
+#   kairos-hadron-v0.6.3-standard-amd64-generic-v4.8.0-k3sv1.37.2+k3s1.iso   (v4.x)
+#   kairos-alpine-3.21-standard-amd64-generic-v3.4.1k3s1.32.3-k3s1.iso       (v3.x)
+# Parsed rather than assumed, because these are the words the published table uses, and
+# because an override of KAIROS_ISO_NAME (a different flavour or base, say) has to show
+# up in the row rather than be described by whatever versions.conf says.
+kairos_iso_field() { # field
+  local name="${KAIROS_ISO_NAME:-}"
+  case "$1" in
+    base_raw)     printf '%s' "$(printf '%s' "$name" | sed -n 's/^kairos-\(.*\)-\(standard\|core\)-amd64-.*$/\1/p')" ;;
+    variant)      printf '%s' "$(printf '%s' "$name" | sed -n 's/^kairos-.*-\(standard\|core\)-amd64-.*$/\1/p')" ;;
+    base)         kairos_iso_field base_raw | sed -n 's/^\([a-z][a-z0-9]*\).*/\1/p' ;;
+    base_version) kairos_iso_field base_raw | sed -n 's/^[a-z][a-z0-9]*-\{0,1\}\(v\{0,1\}[0-9][0-9.]*\).*/\1/p' ;;
+    kairos_version) printf '%s' "$(printf '%s' "$name" | sed -n 's/.*-generic-\(v\{0,1\}[0-9][0-9.]*\).*/\1/p' | sed 's/\.*$//')" ;;
+    # Two shapes: -k3sv1.37.2+k3s1 (v4.x) and -k3s1.32.3-k3s1 (v3.x).
+    flavour)      printf '%s' "$(printf '%s' "$name" | sed -n 's/.*-\(k3s\|k0s\)v\{0,1\}[0-9].*/\1/p' || true)" ;;
+  esac
+}
+
+# The overrides this leg's variant_suffix already describes, so lib.sh does not also
+# paste a raw KEY=value for them. Without this the label reads
+# 'hadron-v0.6.3+kairos_iso_name=kairos-hadron-v0.6.3-standard-…-k3sv1.37.2+k3s1.iso'.
+VARIANT_COVERS=(KAIROS_ISO_NAME KAIROS_ISO_URL KAIROS_VERSION)
+
+variant_suffix() { # distro — see lib.sh:variant_parts. Named after the image that
+  # actually ran (lock_get honours BENCH_OVERRIDE_), so an exploratory Kairos row is
+  # labelled hadron-v0.6.3-k0s or alpine-3.21-k3s rather than after versions.conf.
+  local used declared part flav
+  used="$(lock_get KAIROS_ISO_NAME)"; declared="$(lock_declared KAIROS_ISO_NAME)"
+  if [ "$used" != "$declared" ] || [ "$(lock_get KAIROS_VERSION)" != "$(lock_declared KAIROS_VERSION)" ] \
+     || [ "$(lock_get KAIROS_ISO_URL)" != "$(lock_declared KAIROS_ISO_URL)" ]; then
+    part="$(kairos_iso_field base)"; flav="$(kairos_iso_field flavour)"
+    local bver; bver="$(kairos_iso_field base_version)"
+    if [ -n "$part" ]; then
+      [ -n "$bver" ] && part="$part-$bver"
+      [ -n "$flav" ] && [ "$flav" != k3s ] && part="$part-$flav"
+    else
+      part="$(basename "$used" .iso)"   # upstream renamed its assets; say what we can
+    fi
+    printf '%s\n' "$part"
+  fi
+  # A core image ships no Kubernetes at all, which fails the blog's criteria outright —
+  # it must never blend into the standard rows.
+  local v; v="$(kairos_iso_field variant)"
+  [ -n "$v" ] && [ "$v" != standard ] && printf 'kairos-%s\n' "$v"
+  return 0
+}
 
 # Users-only cidata seed: its whole job is to let us SSH into the live ISO. The
 # installed system gets its user from the install config instead, so nothing here
@@ -77,7 +133,26 @@ EOF
   printf '%s' "$out"
 }
 
-phase_pre() { ensure_state_dir kairos >/dev/null; }
+phase_pre() {
+  ensure_state_dir kairos >/dev/null
+  # Say what the image is, in the row's own words, before anything boots: the base OS,
+  # its version, the flavour and the Kubernetes baked in. "Kairos" alone hides the fact
+  # that since v4.4.0 the base is Hadron — the Kairos team's own musl+systemd
+  # distribution — which is not the operating system the Sidero post measured.
+  local base bver kvar flav iso url
+  base="$(kairos_iso_field base)"; bver="$(kairos_iso_field base_version)"
+  kvar="$(kairos_iso_field kairos_version)"; flav="$(kairos_iso_field flavour)"
+  iso="$(lock_get KAIROS_ISO_NAME)"
+  url="$(kairos_iso_url)"   # keeps the URL honest with an overridden ISO name
+  record_meta kairos "$(jq -n \
+    --arg iso "$iso" --arg url "$url" \
+    --arg base "$base" --arg bver "$bver" --arg kver "$kvar" --arg flav "$flav" \
+    --arg declared "$(lock_declared KAIROS_ISO_NAME)" \
+    '{kairos_iso:$iso, kairos_iso_url:$url, kairos_base_os:$base, kairos_base_version:$bver,
+      kairos_release:$kver, kairos_flavour:$flav, kairos_iso_declared:$declared}')"
+  [ -n "$base" ] || warn "kairos: could not read a base OS out of the ISO name '$iso' — upstream may have renamed its assets; the row will not claim a base"
+  log "kairos: image $iso (base: ${base:-unknown} ${bver:-?}, release ${kvar:-?}, flavour ${flav:-generic})"
+}
 
 phase_install() {
   local d=kairos cfg timeout="${BENCH_KAIROS_INSTALL_TIMEOUT:-900}"
@@ -151,5 +226,23 @@ phase_ready_check() {
   # report's parity check against K8S_MINOR works the same as for the others
   local bundled="${KAIROS_BUNDLED_K8S:-}"
   [ -n "$bundled" ] && bundled="v${bundled#v}"
+  # What the node itself says it is, from /etc/os-release on the installed system. The
+  # ISO's filename is a claim; this is the observation, and the report prints both so a
+  # row described as "Kairos" can be checked against the base it really booted.
+  local osr pretty id name version claim
+  osr="$(vm_run kairos 'cat /etc/os-release 2>/dev/null' || true)"
+  pretty="$(printf '%s\n' "$osr" | sed -n 's/^PRETTY_NAME=//p' | head -1 | tr -d '"')"
+  id="$(printf '%s\n' "$osr" | sed -n 's/^ID=//p' | head -1 | tr -d '"')"
+  name="$(printf '%s\n' "$osr" | sed -n 's/^NAME=//p' | head -1 | tr -d '"')"
+  version="$(printf '%s\n' "$osr" | sed -n 's/^VERSION_ID=//p' | head -1 | tr -d '"')"
+  record_meta kairos "$(jq -n --arg id "$id" --arg n "$name" --arg v "$version" --arg p "$pretty" \
+    '{os_release_id:$id, os_release_name:$n, os_release_version:$v, os_release_pretty:$p}')"
+  claim="$(meta_get kairos kairos_base_os)"
+  if [ -n "$claim" ] && [ -n "$id" ]; then
+    case "$(printf '%s' "$id$version" | tr '[:upper:]' '[:lower:]')" in
+      *"$claim"*) log "kairos: node confirms the base — /etc/os-release says ${pretty:-$id} (ISO claimed $claim $(meta_get kairos kairos_base_version))" ;;
+      *) warn "kairos: the ISO name claims base '$claim' but the node's /etc/os-release says '${pretty:-$id}' — believing the node; check what image was actually fetched" ;;
+    esac
+  fi
   record_installed_versions kairos "${bundled:-unknown}" "$(guest_version kairos)"
 }

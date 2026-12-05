@@ -58,28 +58,33 @@ seven, so this harness publishes both answers. See the next section.
 | `kubeadm` (baseline) | Ubuntu 24.04 | `pkgs.k8s.io` pool for `K8S_MINOR` | etcd, stacked static pod | unchanged |
 | `talos` | Talos Linux | `machine.kubelet.image` in the machine config | etcd, appliance service | unchanged |
 | `k3s` | Ubuntu 24.04 | `INSTALL_K3S_VERSION` | etcd (embedded) — `--cluster-init`, per the rule | unchanged |
-| `k0s` | Ubuntu 24.04 | `K0S_VERSION`, `k0s install controller --single` | etcd, k0s-managed (its own default) | unchanged |
-| `rke2` | Ubuntu 24.04 | `INSTALL_RKE2_VERSION` | **SQLite behind Kine** | `cluster-init: true` |
+| `k0s` | Ubuntu 24.04 | `K0S_VERSION`, `k0s install controller --single` | **SQLite behind Kine** — measured: the API server runs on `unix:/run/k0s/kine/kine.sock:2379`, despite `spec.storage.type` defaulting to etcd | `/etc/k0s/k0s.yaml` with `storage.type: etcd`, before the first start |
+| `rke2` | Ubuntu 24.04 | `INSTALL_RKE2_VERSION` | etcd, standalone process (`/var/lib/rancher/rke2/server/db/etcd`), which is what `rke2 server` with no config gives you | unchanged — `cluster-init` would swap in the *embedded* etcd, i.e. a different thing under test |
 | `canonical` | Ubuntu 24.04 | `k8s` snap channel `$(K8S_MINOR)/stable` | etcd (its `k8s-dqlite` backend was removed in 1.36) | unchanged |
-| `kairos` | Kairos (immutable Ubuntu + bundled k3s) | fixed by the ISO chosen at resolve time | **SQLite behind Kine** (bundled k3s) | `cluster-init: true` |
+| `kairos` | Kairos on **Hadron** (the Kairos team's from-scratch musl+systemd base, since v4.4.0 the only one shipped) + bundled k3s | fixed by the ISO chosen at resolve time | **SQLite behind Kine** (bundled k3s) | `cluster-init: true` |
 
 ## Datastores: two tables, because there are two fair questions
 
 The blog's criteria are explicit — "control plane and etcd—or embedded etcd—on
 each node" — and it says outright that "K3s with SQLite" was not tested because
-that is a different product. But a flagless RKE2 runs SQLite behind Kine, and so
-does the k3s Kairos bundles, which means the two ways of reading "fair" come apart:
+that is a different product. Installing each distro the easy way does not always
+obey that: `k0s install controller --single` runs the API server on SQLite behind
+Kine, and so does the k3s Kairos bundles, which means the two ways of reading
+"fair" come apart. (RKE2 does obey it: a flagless `rke2 server` starts its own
+standalone etcd, as the blog says — the datastore docs said otherwise and the node
+disagreed with them.)
 
 | question | run it with | what you get |
 |---|---|---|
 | "what does installing each distro the easy way actually cost?" | `make bench-suite` | every distro on its own default backend, two of them on SQLite |
 | "what does each control plane cost?" | `make bench-suite-etcd` | every node on etcd, which is what the blog measured |
 
-Only the `rke2` and `kairos` legs differ, so after a defaults run the second table
-is one short command away rather than nine more hours:
+Only the `k0s` and `kairos` legs differ — RKE2's default is already a standalone
+etcd — so after a defaults run the second table is one short command away rather than
+nine more hours:
 
 ```bash
-bench/run.sh --distros=rke2,kairos --datastore=etcd   # five legs are already etcd
+bench/run.sh --distros=k0s,kairos --datastore=etcd   # five legs are already etcd
 make bench-report            # everything, datastore column included
 make bench-report-etcd       # etcd rows only, and fails if any row is not etcd
 ```
@@ -128,10 +133,24 @@ SQLite with etcd. So a row carries a third key alongside distro and datastore:
 BENCH_TALOS_EXTRA_KERNEL_ARGS=console=ttyS0 bench/run.sh --distros=talos
 # what does an unreleased Talos do, keeping Kubernetes at the pinned 1.37?
 BENCH_OVERRIDE_TALOS_VERSION=v1.15.0-beta.0 bench/run.sh --distros=talos
+# Kairos bundling k0s instead of k3s (same Hadron base, same Kubernetes minor)
+BENCH_OVERRIDE_KAIROS_ISO_NAME=kairos-hadron-v0.6.3-standard-amd64-generic-v4.8.0-k0sv1.37.2+k0s.1.iso \
+  bench/run.sh --distros=kairos
 ```
 
-Those become `talos·dashboard-on` and `talos·talos-v1.15.0-beta.0` rows, with a
-footnote quoting the kernel arguments the node reported. Publish the pinned
+Those become `talos·dashboard-on`, `talos·talos-v1.15.0-beta.0` and
+`kairos·hadron-v0.6.3-k0s` rows, with a footnote quoting the kernel arguments the node
+reported.
+
+Kairos is the row where this matters most, because "Kairos" names a wrapper rather than
+an operating system: the base OS and the bundled Kubernetes are read out of the image
+name (both the v4.x and the older v3.x naming shapes), recorded in the row, and then
+confirmed against `/etc/os-release` on the node — if the image claims Hadron and the node
+says something else, the leg warns and believes the node. The published row says
+`hadron v0.6.3`, because every amd64 ISO upstream ships since v4.4.0 is Hadron-based,
+which is not the Alpine-era Kairos with k3s 1.30-1.32 that the Sidero post measured.
+A `core` image (no bundled Kubernetes at all, so it fails the blog's criteria outright)
+labels itself `kairos-core` rather than passing for a standard row. Publish the pinned
 comparison with `bench/report.py --variant default`; drop the flag to see the
 variants alongside. `make bench-selftest` asserts that two runs of the *same*
 variant still average, that different variants never merge, and that a row written

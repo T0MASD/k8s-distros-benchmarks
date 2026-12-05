@@ -191,6 +191,9 @@ def aggregate(runs: list[dict]) -> dict:
         "overrides": sorted({o for r in runs for o in row_overrides(r)}),
         "talos": (runs[0].get("vm") or {}).get("talos"),
         "os": (runs[0].get("vm") or {}).get("os") or versions.get("os") or "—",
+        "os_release": versions.get("os_release"),
+        "base_os": versions.get("base_os"),
+        "base_image": versions.get("base_image"),
         "kernel": runs[0].get("kernel") or "—",
         "cpus": (runs[0].get("vm") or {}).get("cpus"),
         "memory_mb": (runs[0].get("vm") or {}).get("memory_mb"),
@@ -324,6 +327,20 @@ def footer_notes(rows: dict[str, dict], baseline: str, base: dict | None,
         lines.append("observers: prometheus " + ", ".join(proms) + " · node_exporter " + ", ".join(nes))
         if len(proms) > 1 or len(nes) > 1:
             lines.append("  more than one observer build appears in this table — these rows are not one comparison")
+
+    # Name the base OS where a row has one, from the node's own /etc/os-release. This
+    # is the row a reader is most likely to assume about: "Kairos" is a wrapper, and the
+    # operating system underneath it has changed since the post being compared to.
+    bases = sorted({row_label(r) + " = " + (r.get("base_os") or r.get("os_release"))
+                    for r in rows.values() if r.get("base_os") or r.get("os_release")})
+    if bases:
+        lines.append("base OS as the node reported it: " + ", ".join(bases))
+        if any(r["distro"] == "kairos" for r in rows.values()):
+            lines.append("  Kairos is a wrapper around a base OS plus a bundled Kubernetes; this row's base is Hadron, "
+                         "the Kairos team's own musl+systemd distribution, which every amd64 ISO from v4.4.0 onward "
+                         "ships. The Sidero post measured Kairos in July 2025, when releases offered ~90 ISOs across "
+                         "Alpine/Ubuntu/Debian with k3s 1.30-1.32 — so its Kairos row is a different operating system, "
+                         "not a different version of the same one.")
 
     multi = [r for r in rows.values() if r["runs"] > 1]
     if multi:

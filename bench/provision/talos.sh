@@ -245,6 +245,9 @@ phase_install() {
     || die "talos: could not repoint the kubeconfig at 127.0.0.1:$api"
 }
 
+# Overrides this leg's variant_suffix already names (see lib.sh:variant_parts).
+VARIANT_COVERS=(TALOS_VERSION)
+
 variant_suffix() { # distro — see lib.sh:variant_parts
   # Read back what was recorded about this node, so the label describes the machine
   # and not the request. An absent record (a --no-reset re-measure of an old state

@@ -141,7 +141,7 @@ get_talos() {
 
 get_kairos() {
   local url dest
-  url="$(lock_get KAIROS_ISO_URL)"; dest="$(base_image kairos)"
+  url="$(kairos_iso_url)"; dest="$(base_image kairos)"
   fetch "$dest" "$url"
 }
 

@@ -12,12 +12,12 @@ Seven distros, one pinned Kubernetes version:
 | distro | how it is installed | OS under it |
 |---|---|---|
 | `kubeadm` | `kubeadm init` + Flannel (its documented CNI) | Ubuntu 24.04 |
-| `talos` | metal ISO, `talosctl apply-config`, `bootstrap` | Talos |
+| `talos` | metal ISO from an Image Factory schematic, `talosctl apply-config`, `bootstrap` | Talos (dashboard disabled — the one deviation Sidero also make) |
 | `k3s` | official script, `--cluster-init` | Ubuntu 24.04 |
 | `k0s` | official script | Ubuntu 24.04 |
 | `rke2` | official script | Ubuntu 24.04 |
 | `canonical` | `snap install kubelet --channel=…` | Ubuntu 24.04 |
-| `kairos` | live ISO → install to disk, k3s bundled | Kairos |
+| `kairos` | live ISO → `kairos-agent manual-install`, k3s bundled | Hadron (Kairos' own musl+systemd base since v4.4.0) |
 
 All are single-node-capable — that is the blog's inclusion rule — and every one
 runs the same Kubernetes minor, so the rows are comparable.
@@ -77,9 +77,11 @@ actually able to see.
 
 The blog measures "control plane and etcd—or embedded etcd—on each node" and says
 SQLite builds were not tested. Installing each distro the easy way does not always
-obey that: a flagless RKE2 runs SQLite behind Kine, and so does the k3s Kairos
-bundles. So the harness can answer both questions instead of picking one and
-letting you guess which you got:
+obey that: `k0s install controller --single` runs its API server on SQLite behind
+Kine, and so does the k3s Kairos bundles. RKE2 does obey it — a flagless
+`rke2 server` starts its own standalone etcd, which is what the blog says and not
+what the RKE2 datastore docs led this harness to claim first. So the harness can
+answer both questions instead of picking one and letting you guess which you got:
 
 | | |
 |---|---|
@@ -90,9 +92,10 @@ Every row carries the datastore its node was **observed** running — a probe of
 node for a SQLite file, an etcd manifest, an etcd process and a listening 2379,
 not a guess from the flag that was passed — and rows are keyed on distro *and*
 datastore, so a SQLite run and an etcd run of the same distro are two rows and are
-never averaged together. Only `rke2` and `kairos` change between the modes, so if
-you have the first table, the second is `bench/run.sh --distros=rke2,kairos
---datastore=etcd` away (~2.5h), not another nine hours.
+never averaged together. Only `k0s` and `kairos` change between the modes (RKE2 ships a
+standalone etcd already), so if you have the first table, the second is
+`bench/run.sh --distros=k0s,kairos --datastore=etcd` away (~2.5h), not another nine
+hours.
 
 There is no SQLite-normalised table on offer: Talos compiles etcd into its own
 binary with no Kine path, and Canonical removed the `k8s-dqlite` backend in 1.36.

@@ -155,6 +155,24 @@ lock_declared() {
   jq -r --arg k "$1" '.values[$k].value // empty' "$LOCK_FILE" 2>/dev/null
 }
 
+# kairos_iso_url — the URL to fetch the current KAIROS_ISO_NAME from. The name and the
+# URL are separate lock keys, so BENCH_OVERRIDE_KAIROS_ISO_NAME alone would leave the
+# URL pointing at the locked image and the leg would measure the wrong ISO while the row
+# claimed the other one. The asset has exactly one home upstream, so derive it, and warn
+# when we do.
+kairos_iso_url() {
+  local iso url
+  iso="$(lock_get KAIROS_ISO_NAME)"; url="$(lock_get KAIROS_ISO_URL)"
+  case "$url" in
+    */"$iso") printf '%s' "$url" ;;
+    *)
+      local old; old="$url"
+      url="https://github.com/kairos-io/kairos/releases/download/$(lock_get KAIROS_VERSION)/$iso"
+      warn "kairos: KAIROS_ISO_URL ('$(basename "${old:-<empty>}")') does not match KAIROS_ISO_NAME ('$iso') — fetching $url instead"
+      printf '%s' "$url" ;;
+  esac
+}
+
 require_kvm() {
   [ -e /dev/kvm ] || die "/dev/kvm not present — the whole comparison collapses if QEMU silently falls back to TCG emulation, which inflates CPU usage by an order of magnitude"
   [ -r /dev/kvm ] && [ -w /dev/kvm ] || die "/dev/kvm is not readable/writable for $(id -un) — add yourself to the kvm group"
@@ -449,14 +467,17 @@ variant_parts() { # distro
     while IFS= read -r part; do [ -n "$part" ] && parts+=("$part"); done < <(variant_suffix "$d")
   fi
   # An override is a variant whether or not the distro noticed it: measuring something
-  # that is not what the lock pins is exactly the case that must not look ordinary. An
-  # override the distro already named (talos says "talos-v1.15.0-beta.0") is not
-  # repeated, or the label becomes unreadable.
-  local kv key val seen
+  # that is not what the lock pins is exactly the case that must not look ordinary. A
+  # distro can claim keys it already names itself (VARIANT_COVERS) to keep the label
+  # readable, and a value already present in a part is not repeated.
+  local kv key val seen c
   while IFS= read -r kv; do
     [ -n "$kv" ] || continue
     key="${kv%%=*}"; val="${kv#*=}"; seen=0
     [ -n "$val" ] || continue
+    for c in "${VARIANT_COVERS[@]+"${VARIANT_COVERS[@]}"}"; do
+      [ "$c" = "$key" ] && seen=1
+    done
     for part in "${parts[@]+"${parts[@]}"}"; do
       case "$part" in *"$(printf '%s' "$val" | tr -d ' ')"*) seen=1 ;; esac
     done

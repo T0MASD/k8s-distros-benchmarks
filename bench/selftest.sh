@@ -178,6 +178,41 @@ log "selftest: variant row keying, --variant default and the legacy-row default 
 ) || die "selftest: BENCH_OVERRIDE_<KEY> does not behave (lock_get/lock_declared/active_overrides)"
 log "selftest: version overrides reach lock_get, leave the lock intact, and refuse unknown keys"
 
+# ---------------------------------------------------------------------------
+# Kairos: the base OS is read off the image and off the node, not assumed
+# ---------------------------------------------------------------------------
+# "Kairos" is a wrapper. Every amd64 ISO from v4.4.0 on is built on Hadron, the Kairos
+# team's own musl+systemd distribution, while the release the Sidero post measured was
+# Alpine/Ubuntu-based with k3s 1.30-1.32. So the label has to come from the image name
+# and be confirmed by the node, or a table would silently compare two different
+# operating systems under one name.
+(
+  . "$BENCH_DIR/provision/kairos.sh"
+  use_iso() { BENCH_OVERRIDE_KAIROS_ISO_NAME="$1"; export BENCH_OVERRIDE_KAIROS_ISO_NAME; apply_overrides >/dev/null 2>&1; }
+  use_iso kairos-hadron-v0.6.3-standard-amd64-generic-v4.8.0-k3sv1.37.2+k3s1.iso
+  [ "$(kairos_iso_field base)" = hadron ] || exit 1
+  [ "$(kairos_iso_field base_version)" = v0.6.3 ] || exit 1
+  [ "$(kairos_iso_field variant)" = standard ] || exit 1
+  [ "$(kairos_iso_field kairos_version)" = v4.8.0 ] || exit 1
+  [ "$(kairos_iso_field flavour)" = k3s ] || exit 1
+  # the v3.x naming shape, which has no 'v' before the bundled version
+  use_iso kairos-alpine-3.21-standard-amd64-generic-v3.4.1k3s1.32.3-k3s1.iso
+  [ "$(kairos_iso_field base)" = alpine ] || exit 1
+  [ "$(kairos_iso_field base_version)" = 3.21 ] || exit 1
+  [ "$(kairos_iso_field flavour)" = k3s ] || exit 1
+  # an image with no bundled Kubernetes must never look like a standard row
+  use_iso kairos-hadron-v0.6.3-core-amd64-generic-v4.8.0.iso
+  [ "$(kairos_iso_field variant)" = core ] || exit 1
+  case "$(variant_parts kairos)" in *kairos-core*) ;; *) exit 1 ;; esac
+  # an overridden flavour is a variant, named after the image that ran
+  use_iso kairos-hadron-v0.6.3-standard-amd64-generic-v4.8.0-k0sv1.37.2+k0s.1.iso
+  case "$(variant_parts kairos)" in *k0s*) ;; *) exit 1 ;; esac
+  # the locked image is not a variant at all
+  unset BENCH_OVERRIDE_KAIROS_ISO_NAME
+  [ "$(variant_label kairos)" = "$VARIANT_DEFAULT" ] || exit 1
+) || die "selftest: Kairos image parsing / variant labelling is wrong (base OS would be assumed rather than read)"
+log "selftest: Kairos reads its base OS and flavour off the image, and labels overrides as variants"
+
 PROM_URL="${BENCH_PROM_URL:-http://127.0.0.1:9090}"
 NAME="${1:-k3s}"
 WINDOW="${BENCH_SELFTEST_WINDOW:-2}"      # minutes of real data to accumulate
