@@ -210,6 +210,16 @@ log "selftest: version overrides reach lock_get, leave the lock intact, and refu
   # the locked image is not a variant at all
   unset BENCH_OVERRIDE_KAIROS_ISO_NAME
   [ "$(variant_label kairos)" = "$VARIANT_DEFAULT" ] || exit 1
+  # and the kubectl to drive it with follows the unit the node runs, not the ISO hoped
+  # for. STATE_DIR is redirected to a scratch dir: this must not write into the real
+  # bench/.state of a suite that may be running.
+  STATE_DIR="$(mktemp -d)"
+  mkdir -p "$STATE_DIR/kairos"
+  printf '{"kairos_service":"k0scontroller.service"}' > "$STATE_DIR/kairos/meta.json"
+  [ "$(guest_kubectl)" = "sudo k0s kubectl" ] || exit 1
+  printf '{"kairos_service":"k3s.service"}' > "$STATE_DIR/kairos/meta.json"
+  [ "$(guest_kubectl)" = "sudo k3s kubectl" ] || exit 1
+  rm -rf "$STATE_DIR"
 ) || die "selftest: Kairos image parsing / variant labelling is wrong (base OS would be assumed rather than read)"
 log "selftest: Kairos reads its base OS and flavour off the image, and labels overrides as variants"
 

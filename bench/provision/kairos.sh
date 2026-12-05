@@ -31,7 +31,16 @@
 # "Unable to read /etc/rancher/k3s/k3s.yaml" and kubectl then tries
 # localhost:8080), so every k3s call on Kairos goes through sudo. Verified with
 # sudo, the node is Ready; without it the leg waits for a Ready that it cannot see.
-guest_kubectl() { printf 'sudo k3s kubectl'; }
+guest_kubectl() {
+  # Which CLI to drive the node with depends on what the image bundled, and that is
+  # taken from what the installed system actually runs (recorded by phase_install), not
+  # from the ISO name we hoped to boot. The name decides what to look for; the unit
+  # decides what to say.
+  case "$(meta_get kairos kairos_service || true)" in
+    k0scontroller.service|k0sservice.service) printf 'sudo k0s kubectl' ;;
+    *) printf 'sudo k3s kubectl' ;;
+  esac
+}
 
 # What the ISO's own name claims about it. Two naming shapes exist upstream:
 #   kairos-hadron-v0.6.3-standard-amd64-generic-v4.8.0-k3sv1.37.2+k3s1.iso   (v4.x)
@@ -49,6 +58,10 @@ kairos_iso_field() { # field
     kairos_version) printf '%s' "$(printf '%s' "$name" | sed -n 's/.*-generic-\(v\{0,1\}[0-9][0-9.]*\).*/\1/p' | sed 's/\.*$//')" ;;
     # Two shapes: -k3sv1.37.2+k3s1 (v4.x) and -k3s1.32.3-k3s1 (v3.x).
     flavour)      printf '%s' "$(printf '%s' "$name" | sed -n 's/.*-\(k3s\|k0s\)v\{0,1\}[0-9].*/\1/p' || true)" ;;
+    # The Kubernetes baked into the image, e.g. v1.37.2+k3s1 or v1.37.2+k0s.1. Read from
+    # the name, because the lock's KAIROS_BUNDLED_K8S describes the *locked* image and an
+    # overridden ISO (a k0s flavour, say) would otherwise be recorded with k3s's version.
+    bundled_k8s)  printf '%s' "$(printf '%s' "${name%.iso}" | sed -n 's/.*-generic-v[0-9][0-9.]*-//p' | sed 's/^k[30]s//')" ;;
   esac
 }
 
@@ -195,36 +208,72 @@ phase_install() {
   "$BENCH_DIR/vm.sh" up "$d"          # the installed disk: no ISO, no seed
   wait_for_ssh "$d" 420 || die "$d: installed system never came up on ssh — bench/vm.sh logs $d"
 
+  # What did the image actually bundle? The ISO name says what we fetched; the unit list
+  # says what is installed, and the node is the authority. A k0s-flavour row driven with
+  # `k3s kubectl` would sit waiting for a Ready that can never arrive, so the discovered
+  # unit is recorded and guest_kubectl reads it back.
+  local flav unit expect
+  flav="$(kairos_iso_field flavour)"
+  unit="$(vm_run "$d" "systemctl list-unit-files --no-legend 2>/dev/null | awk '\$1==\"k3s.service\"||\$1==\"k0scontroller.service\"||\$1==\"k0sservice.service\"{print \$1; exit}'" || true)"
+  [ -n "$unit" ] \
+    || die "$d: neither k3s nor a k0s unit is installed (the ISO's name claims flavour '${flav:-generic}') — the image is not what its filename says; bench/vm.sh logs $d has the boot"
+  record_meta kairos "$(jq -n --arg u "$unit" --arg f "$flav" '{kairos_service:$u, kairos_flavour_installed:$f}')"
+  case "${flav:-?}:$unit" in
+    k3s:k3s.service|k0s:k0scontroller.service|k0s:k0sservice.service) ;;
+    *) warn "kairos: the ISO name claims flavour '$flav' but the node runs '$unit' — driving '$unit' and labelling the row from the node" ;;
+  esac
+  log "$d: bundled Kubernetes on the installed system is $unit"
+
   if [ "$DATASTORE" = etcd ]; then
-    # Kairos ships k3s, and k3s ships on SQLite behind Kine, so this is the row
-    # that needs the switch. Same first-start rule as RKE2: the datastore is
-    # chosen when the cluster is created and never revisited. That is only
-    # possible here because k3s does *not* start itself on the installed system
-    # (checked: inactive until we enable it), so the config can be in place before
-    # anything has written a database.
-    local cfg; cfg="$(state_dir "$d")/k3s-cluster-init.yaml"
-    printf 'cluster-init: true\n' > "$cfg"
-    vm_scp "$d" "$cfg" /tmp/k3s-cluster-init.yaml
-    vm_run "$d" "sudo install -d /etc/rancher/k3s \
-      && sudo install -m 0644 /tmp/k3s-cluster-init.yaml /etc/rancher/k3s/config.yaml" \
-      || die "$d: could not install /etc/rancher/k3s/config.yaml"
-    # Refuse loudly here instead of mysteriously later: k3s will not move a cluster
-    # that already has a SQLite database, and the failure shows up as a node that
-    # never goes Ready, ten minutes and one unhelpful log from now.
-    if vm_run "$d" "sudo test -e /var/lib/rancher/k3s/server/db/state.db" 2>/dev/null; then
-      die "$d: k3s already has a SQLite database — a cluster created on SQLite cannot move to etcd; bench/vm.sh reset $d and re-run"
-    fi
+    # Both bundled options ship on SQLite behind Kine, and both fix their datastore when
+    # the cluster is created, so the config has to be in place before anything writes a
+    # database. That is possible here because Kairos does not start the bundled cluster on
+    # the installed system until we enable it (checked: inactive).
+    case "$unit" in
+      k3s.service)
+        local k3cfg; k3cfg="$(state_dir "$d")/k3s-cluster-init.yaml"
+        printf 'cluster-init: true\n' > "$k3cfg"
+        vm_scp "$d" "$k3cfg" /tmp/k3s-cluster-init.yaml
+        vm_run "$d" "sudo install -d /etc/rancher/k3s \
+          && sudo install -m 0644 /tmp/k3s-cluster-init.yaml /etc/rancher/k3s/config.yaml" \
+          || die "$d: could not install /etc/rancher/k3s/config.yaml"
+        if vm_run "$d" "sudo test -e /var/lib/rancher/k3s/server/db/state.db" 2>/dev/null; then
+          die "$d: k3s already has a SQLite database — a cluster created on SQLite cannot move to etcd; bench/vm.sh reset $d and re-run"
+        fi
+        ;;
+      k0scontroller.service|k0sservice.service)
+        local k0cfg; k0cfg="$(state_dir "$d")/k0s-etcd.yaml"
+        cat > "$k0cfg" <<'YAML'
+apiVersion: kube.k0sproject.io/v1beta1
+kind: ClusterConfig
+metadata:
+  name: k0s
+spec:
+  storage:
+    type: etcd
+YAML
+        vm_scp "$d" "$k0cfg" /tmp/k0s-etcd.yaml
+        vm_run "$d" "sudo install -d /etc/k0s \
+          && sudo install -m 0644 /tmp/k0s-etcd.yaml /etc/k0s/k0s.yaml \
+          && sudo k0s config validate --config /etc/k0s/k0s.yaml" \
+          || die "$d: /etc/k0s/k0s.yaml (storage.type=etcd) was rejected — not starting a cluster whose datastore we cannot trust"
+        if vm_run "$d" "sudo test -e /var/lib/k0s/db/state.db" 2>/dev/null; then
+          die "$d: k0s already has a SQLite database at /var/lib/k0s/db/state.db — reset the disk and re-run"
+        fi
+        ;;
+    esac
   fi
 
-  vm_run "$d" "systemctl is-active --quiet k3s || sudo systemctl enable --now k3s" \
-    || die "$d: bundled k3s is not running on the installed system"
+  vm_run "$d" "systemctl is-active --quiet $unit || sudo systemctl enable --now $unit" \
+    || die "$d: bundled $unit is not running on the installed system"
 }
 
 phase_ready_check() {
   wait_node_ready kairos || return 1
   # the version baked into the ISO, normalised to a v-prefixed string so the
   # report's parity check against K8S_MINOR works the same as for the others
-  local bundled="${KAIROS_BUNDLED_K8S:-}"
+  local bundled
+  bundled="$(kairos_iso_field bundled_k8s)"; [ -n "$bundled" ] || bundled="${KAIROS_BUNDLED_K8S:-}"
   [ -n "$bundled" ] && bundled="v${bundled#v}"
   # What the node itself says it is, from /etc/os-release on the installed system. The
   # ISO's filename is a claim; this is the observation, and the report prints both so a
