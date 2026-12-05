@@ -288,7 +288,8 @@ r_kairos_asset() {
       # is sitting right there in the release. [[ x == $pat ]] matches as a pattern
       # without word-splitting it.
       pat="*-${flavor}v${KM}.*"
-      # shellcheck disable=SC2254  # $pat is deliberately a pattern, not a string
+      # shellcheck disable=SC2053,SC2254  # $pat is a pattern on purpose: quoting the
+      # right-hand side would compare literally, which is the bug this replaced
       [[ "$n" == $pat ]] || continue
     fi
     best="$n"
