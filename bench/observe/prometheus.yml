@@ -11,9 +11,16 @@ scrape_configs:
   - job_name: node-exporter
     scrape_interval: 15s
     metric_relabel_configs:
-      # the collector's own bookkeeping is not part of any distro's footprint
+      # The collector's own bookkeeping is not part of any distro's footprint, so
+      # its counters and gauges are dropped. node_exporter_build_info is the one
+      # exception and it is kept on purpose: it is a constant 1 carrying a version
+      # label, it enters no sum, and collect.sh reads it to record *which*
+      # node_exporter produced a row — the collector decides which metrics exist, so
+      # a comparison that outlives a collector bump has to say which one it used.
+      # bench/check-queries.py fails if a metric collect.sh queries is ever dropped
+      # here again, which is exactly how this rule silently broke that recording.
       - source_labels: [__name__]
-        regex: 'node_(exporter_build_info|scrape_.*|collector_.*).*'
+        regex: 'node_(scrape_.*|collector_.*).*'
         action: drop
       # Container-storage bind mounts show up as separate mountpoints while
       # living on the same filesystem as /, so counting them would bill the same

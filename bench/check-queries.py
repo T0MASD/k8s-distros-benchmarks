@@ -20,7 +20,39 @@ import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
 COLLECT = HERE / "collect.sh"
+PROM_CONFIG = HERE / "observe" / "prometheus.yml"
 DASHBOARDS = list((HERE / "observe" / "grafana" / "dashboards").glob("*.json"))
+
+
+def queried_metrics() -> set[str]:
+    """Metric names collect.sh asks Prometheus for (comments stripped, so the
+    prose about why node_boot_time_seconds matters does not become a query)."""
+    lines = [l for l in COLLECT.read_text().splitlines() if not l.lstrip().startswith("#")]
+    return set(re.findall(r"\bnode_[a-z0-9_]+\b", "\n".join(lines)))
+
+
+def dropped_name_patterns() -> list[str]:
+    """Regexes prometheus.yml drops by __name__.
+
+    Parsed rather than yaml-loaded because the harness requires no yaml module: the
+    file is small, the shape is fixed, and a parse that quietly returns [] would
+    make this check useless in exactly the way it exists to catch — so an
+    unparseable drop rule is an error, not a skip.
+    """
+    text = PROM_CONFIG.read_text()
+    rules = re.split(r"\n\s*- ", text)
+    patterns: list[str] = []
+    for block in rules:
+        if "action: drop" not in block:
+            continue
+        if not re.search(r"source_labels:\s*\[\s*__name__\s*\]", block):
+            continue
+        m = re.search(r"regex:\s*['\"]?([^'\"\n]+)['\"]?", block)
+        if not m:
+            raise SystemExit(f"{PROM_CONFIG.name}: a drop rule on __name__ with no regex — "
+                             "this check cannot see what it drops")
+        patterns.append(m.group(1).strip())
+    return patterns
 
 
 def selector(source: str, name: str) -> str:
@@ -53,13 +85,31 @@ def main() -> int:
         elif not any(net in e for e in netq):
             problems.append(f"{path.name}: network panel does not use collect.sh's NET_DEV\n    want: {net}")
 
+    # A metric dropped in prometheus.yml is invisible to collect.sh, and an empty
+    # result there does not look like an error — it looks like a very idle node.
+    # This rule has already bitten once (node_exporter_build_info was dropped as
+    # "collector bookkeeping" while collect.sh had started reading it for provenance).
+    queried = queried_metrics()
+    drops = dropped_name_patterns()
+    for pat in drops:
+        hit = sorted(m for m in queried if re.fullmatch(pat, m))
+        if hit:
+            problems.append(
+                f"{PROM_CONFIG.name} drops metrics collect.sh queries (regex: {pat}): {', '.join(hit)} — "
+                "those queries return nothing, which reads as an idle node rather than as a bug")
+
     if problems:
         for p in problems:
             print(f"query drift: {p}", file=sys.stderr)
-        print("\nFix the dashboard to match bench/collect.sh (collect.sh is the source of truth "
-              "because it produces bench/results/*.json).", file=sys.stderr)
+        if any("panel" in p for p in problems):
+            print("\nFix the dashboard to match bench/collect.sh (collect.sh is the source of truth "
+                  "because it produces bench/results/*.json).", file=sys.stderr)
+        else:
+            print("\nFix bench/observe/prometheus.yml: a metric collect.sh queries has to survive the "
+                  "scrape config, otherwise the row silently reports it as zero.", file=sys.stderr)
         return 1
-    print(f"dashboard selectors match collect.sh ({DASHBOARDS[0].name}: FS_MOUNTS and NET_DEV identical)")
+    print(f"dashboard selectors match collect.sh ({DASHBOARDS[0].name}: FS_MOUNTS and NET_DEV identical; "
+          f"{len(queried)} queried metrics clear of {len(drops)} drop rules)")
     return 0
 
 

@@ -97,13 +97,20 @@ STALE_TARGET="$TARGETS_DIR/$NAME.json"
 STALE_BACKUP=""
 pid=""
 
+# POST, never GET: Prometheus answers 405 to a GET on /-/reload and every one of
+# these calls was `|| true`, so they reloaded nothing at all — a changed
+# prometheus.yml needed a container restart before it took effect, which is how a
+# metric collect.sh depends on stayed dropped while everything looked healthy.
+# Target files themselves are picked up by file_sd's refresh_interval, not by this.
+prom_reload() { curl -fsS --max-time 5 -X POST "$PROM_URL/-/reload" >/dev/null 2>&1 || true; }
+
 cleanup() {
   [ -n "$pid" ] && kill "$pid" 2>/dev/null || true
   rm -f "$TARGET_FILE"
   # put back whatever the real leg had published, so running the selftest does not
   # leave Prometheus with a hole where a distro's scrape target used to be
   [ -n "$STALE_BACKUP" ] && [ -f "$STALE_BACKUP" ] && mv "$STALE_BACKUP" "$STALE_TARGET"
-  curl -fsSL --max-time 5 "$PROM_URL/-/reload" >/dev/null 2>&1 || true
+  prom_reload
   rm -rf "$TMP"
 }
 trap cleanup EXIT
@@ -121,7 +128,7 @@ if [ -f "$STALE_TARGET" ]; then
   STALE_BACKUP="$TMP/$(basename "$STALE_TARGET").bak"
   cp "$STALE_TARGET" "$STALE_BACKUP"
   rm -f "$STALE_TARGET"
-  curl -fsSL --max-time 5 "$PROM_URL/-/reload" >/dev/null 2>&1 || true
+  prom_reload
   log "selftest: set the real $NAME scrape target aside (restored on exit)"
 fi
 
@@ -131,7 +138,7 @@ pid=$!
 
 jq -n --arg t "${PROM_TARGET_HOST}:$PORT" --arg d "$NAME" \
   '[{targets:[$t], labels:{distro:$d, hostname:$d, run_id:"selftest", selftest:"true"}}]' > "$TARGET_FILE"
-curl -fsSL --max-time 5 "$PROM_URL/-/reload" >/dev/null 2>&1 || true
+prom_reload
 
 # Let real samples accumulate for the whole window, then pretend the VM finished
 # provisioning long enough ago that the window is exactly the period we have data
@@ -181,7 +188,7 @@ awk -v g="$got" -v e="$expect" 'BEGIN{ d=(g-e)/e; if (d<0) d=-d; exit !(d < 0.25
 jq -e '.datastore.label == "etcd (embedded)" and .datastore.mode == "default"' "$out" >/dev/null \
   || die "selftest: collect.sh did not carry the recorded datastore into the row"
 [ "$(jq -r '.observers.node_exporter_as_run' "$out")" = "1.13.1-fake" ] \
-  || die "selftest: the row does not say which node_exporter built it (got '$(jq -r '.observers.node_exporter_as_run' "$out")')"
+  || die "selftest: the row does not say which node_exporter built it (got '$(jq -r '.observers.node_exporter_as_run' "$out")') — node_exporter_build_info never reached Prometheus: either bench/observe/prometheus.yml drops it (bench/check-queries.py checks that) or the running Prometheus is still using a config from before it was edited (make bench-observe, or recreate: docker compose -f bench/observe/docker-compose.yaml up -d --force-recreate prometheus)"
 log "selftest: row carries datastore='$(jq -r '.datastore.label' "$out")' node_exporter=$(jq -r '.observers.node_exporter_as_run' "$out") prometheus=$(jq -r '.observers.prometheus_as_run' "$out")"
 
 # Exact checks. The fake exporter deliberately serves four filesystems: `/` on
