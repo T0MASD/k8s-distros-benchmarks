@@ -793,6 +793,16 @@ bench-observe:
 	$(call NEED_VERSIONS)
 	@mkdir -p bench/observe/targets   # create as you, not as root via docker's bind mount
 	@$(COMPOSE_ENV) $(COMPOSE) up -d
+	@# `up -d` returns while Prometheus is still loading, and both bench-selftest and
+	@# bench-suite begin by querying it — so wait for the readiness endpoint instead
+	@# of printing a URL that 404s for the next few seconds.
+	@for i in $$(seq 1 60); do \
+	  curl -fsS --max-time 2 http://127.0.0.1:9090/-/ready >/dev/null 2>&1 && exit 0; \
+	  sleep 1; \
+	done; \
+	echo "Prometheus never became ready on :9090 — look at: $(COMPOSE_ENV) $(COMPOSE) logs prometheus" >&2; \
+	echo "(if the container is not running at all, is docker up and are you in the docker group?)" >&2; \
+	exit 1
 	@echo "Prometheus http://localhost:9090   Grafana http://localhost:3000 (admin/admin)"
 
 .PHONY: bench-teardown
