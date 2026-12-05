@@ -137,24 +137,27 @@ record_datastore() { # distro
       *)      probe="$(vm_run "$d" "sudo -n bash -c $(printf '%q' "$script")" 2>/dev/null || true)" ;;
     esac
     label="$(classify_datastore "$probe")"
+    # Reuse the probe we already ran — a second ssh round-trip to re-collect the same
+    # evidence would also risk seeing a different answer if the node changed under us.
     detail="$(printf '%s\n' "$probe" | grep -v '^[[:space:]]*$' | tr '\n' ' ' | sed 's/ *$//')"
     [ -n "$detail" ] || detail="probe found no positive evidence"
     if [ "$label" = unknown ]; then
-      # unknown is not sqlite. Guessing the wrong way here would put a datastore
-      # in the table that nobody observed.
-      label="$expect"
-      detail="$detail; fell back to the expected value, so this row is unverified"
-      warn "$d: could not tell what datastore is running — recording '$label' unverified"
-    elif [ "$label" != "$expect" ]; then
+      # Stay unknown. Writing down the expectation here would put a datastore in the
+      # table that nobody observed, and "etcd" is exactly the word a reader skims.
+      mismatch=true
+      warn "$d: could not tell what datastore is running — recording 'unknown' (expected '$expect')"
+    elif [ "$(datastore_kind "$label")" != "$(datastore_kind "$expect")" ]; then
+      # Only engine disagreements warn; the parenthetical prose in a label is not
+      # something the probe can confirm (see datastore_kind).
       mismatch=true
       warn "$d: datastore is '$label' but '$expect' was expected in '$DATASTORE' mode — probe said: $detail"
     fi
   fi
 
   record_meta "$d" "$(jq -n --arg l "$label" --arg x "$detail" --arg e "$expect" --arg m "$DATASTORE" \
-        --argjson v "$mismatch" \
+        --argjson v "$mismatch" --argjson p "$( [ "$(distro_os "$d")" = talos ] && echo false || echo true )" \
     '{datastore_label:$l, datastore_detail:$x, datastore_expected:$e,
-      datastore_mode:$m, datastore_mismatch:$v}')"
+      datastore_mode:$m, datastore_mismatch:$v, datastore_probed:$p}')"
   log "$d: datastore $label (mode: $DATASTORE)"
 }
 

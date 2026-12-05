@@ -20,17 +20,17 @@ Why the datastore is a column
 -----------------------------
 The blog's criteria are "control plane and etcd—or embedded etcd—on each node",
 and it says outright that "K3s with SQLite" was not tested because that is a
-different product with different trade-offs. But a flagless RKE2 and the k3s
-Kairos bundles both default to SQLite behind Kine, so "install it the way you
-would" and "compare like for like" disagree. Rather than pick one and let the
-reader assume the other, every row carries what its node was actually observed
-running (bench/provision.sh probes it; the label is not inferred from a flag),
-and:
+different product with different trade-offs. Two of these distros do not meet
+that as shipped: k0s runs its API server against Kine over a SQLite file (its own
+config still prints "type: etcd"), and the k3s Kairos bundles has no
+--cluster-init. Rather than pick one framing and let the reader assume the other,
+every row carries what its node was actually observed running
+(bench/provision.sh probes it; the label is not inferred from a flag), and:
 
     bench/report.py --datastore etcd    -> the blog-faithful table
     bench/report.py                     -> everything, mixed, and says so
 
-If a distro shows up twice — RKE2 on SQLite and RKE2 on etcd — both rows are
+If a distro shows up twice — Kairos on SQLite and Kairos on etcd — both rows are
 printed. Averaging across them would be the one genuinely wrong thing to do.
 """
 from __future__ import annotations
@@ -152,7 +152,8 @@ def aggregate(runs: list[dict]) -> dict:
         "datastore_mode": ds.get("mode") or "default",
         # unverified = the probe could not see anything and the label is only what
         # the harness expected, which is a claim, not an observation
-        "datastore_verified": bool(ds) and not ds.get("mismatch") and "unverified" not in str(ds.get("detail") or ""),
+        "datastore_verified": bool(ds) and not ds.get("mismatch") and ds.get("probed", True) is not False,
+  "datastore_probed": ds.get("probed", True) is not False,
         "datastore_mismatch": bool(ds.get("mismatch")),
         "os": (runs[0].get("vm") or {}).get("os") or versions.get("os") or "—",
         "kernel": runs[0].get("kernel") or "—",
@@ -227,13 +228,16 @@ def footer_notes(rows: dict[str, dict], baseline: str, base: dict | None,
         if absent:
             lines.append("  no etcd-backed row measured yet for: " + ", ".join(absent)
                          + f" — get one with: bench/run.sh --distros={','.join(absent)} --datastore=etcd")
-    unverified = [r["distro"] for r in rows.values() if not r.get("datastore_verified")]
-    if unverified:
-        lines.append("datastore NOT confirmed on the node (label is what the harness expected): "
-                     + ", ".join(sorted(set(unverified))))
+    # Talos is the one row whose datastore is not an observation: no shell to run the
+    # probe in. Say so instead of letting it look like the other six.
+    unprobed = sorted({r["distro"] for r in rows.values() if not r.get("datastore_probed", True)})
+    if unprobed:
+        lines.append("datastore declared, not probed (no shell into the node): " + ", ".join(unprobed)
+                     + " — Talos compiles etcd in and ships no Kine, so that label describes the image")
     mismatched = [r["distro"] for r in rows.values() if r.get("datastore_mismatch")]
     if mismatched:
-        lines.append("datastore differed from what this mode asked for: " + ", ".join(sorted(set(mismatched))))
+        lines.append("datastore differed from what this mode asked for, or could not be determined: "
+                     + ", ".join(sorted(set(mismatched))))
     mixed = [r["distro"] for r in rows.values() if r.get("mixed_datastores")]
     if mixed:
         lines.append("ONE distro averaged over two datastores, do not quote these: "

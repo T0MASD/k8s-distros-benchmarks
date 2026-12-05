@@ -23,6 +23,24 @@ set -euo pipefail
 require_versions
 need_cmd python3 jq curl
 
+# One guard, because a selftest that quietly ruins something is worse than none:
+# this script destroys VMs and tears down the observe containers, and it registers a
+# fake exporter under a real distro label. Its own state/results live under a temp
+# dir (see TMP below), so it never writes into bench/results.
+# shellcheck disable=SC2009  # the scripts are matched by name, not by process name
+if command -v pgrep >/dev/null 2>&1; then
+  while IFS= read -r procline; do
+    pat=$(printf '%s' "$procline" | awk '{print $2}')
+    [ -n "$pat" ] || continue
+    case "$pat" in */state/suite-*) continue ;; esac
+    # Bracket the first character: pgrep's own command line contains the pattern, so
+    # an unbracketed one matches itself and this guard would fire on an idle host.
+    if pgrep -af "$(printf '%s' "$pat" | sed 's/^\(.\)/[\1]/')" >/dev/null 2>&1; then
+      die "selftest: a suite appears to be running ($pat) — it destroys VMs and containers, wait for it to finish"
+    fi
+  done < <(ps -eo args | grep -E 'bench/(run|provision|collect|observe)\.sh' || true)
+fi
+
 # Cheap, and it catches a class of bug nothing else can see: the dashboard and
 # collect.sh filtering the same series differently.
 python3 "$BENCH_DIR/check-queries.py"
@@ -49,7 +67,21 @@ ETCD_PROC'
 ds_case 'etcd'                'ETCD_PROC'
 ds_case 'etcd (embedded)'     'ETCD_PORT'
 ds_case 'unknown'             ''
-log "selftest: datastore classifier ok (sqlite, stale-sqlite-beats-2379, static pod, etcd, embedded, unknown)"
+# What the API server itself talks to outranks every artefact: a SQLite file can
+# outlive a cluster that was moved to etcd (the RKE2 default really is a standalone
+# etcd, and the leftover file is what fooled the first version of this harness), and
+# k0s says "type: etcd" in its config while pointing kube-apiserver at a kine socket.
+ds_case 'sqlite (kine)'       'APISERVER_DS:unix:/run/k0s/kine/kine.sock:2379'
+ds_case 'etcd'                'SQLITE:/var/lib/rancher/rke2/db/db
+APISERVER_DS:https://127.0.0.1:2379
+ETCD_PROC'
+ds_case 'etcd (static pod)'   'APISERVER_DS:https://127.0.0.1:2379
+ETCD_POD'
+# The ETCD_BIN line carries a path full of "etcd"; it must not answer for another
+# token, so a probe whose only real evidence is SQLite still says SQLite.
+ds_case 'sqlite (kine)'       'SQLITE:/var/lib/k0s/db/state.db
+ETCD_BIN:/var/lib/rancher/rke2/server/db/etcd/config'
+log "selftest: datastore classifier ok (sqlite, stale-sqlite-beats-2379, apiserver endpoint, static pod, etcd, embedded, unknown)"
 
 # ---------------------------------------------------------------------------
 # rows are keyed by distro *and* datastore

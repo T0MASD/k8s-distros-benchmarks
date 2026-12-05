@@ -242,20 +242,39 @@ meta_get() {
 # provision.sh); this is the thing the probe is compared against, so a project
 # that quietly changes its default shows up as a mismatch in the log instead of an
 # unexplained gap between two rows of the table.
+# The four cases that are not obvious were each measured on the node we measure,
+# because the documentation and the blog both got two of them wrong:
+#
+#   rke2 — a plain `rke2 server` with no config.yaml spawns its own
+#          `etcd --config-file=/var/lib/rancher/rke2/server/db/etcd/config` with a
+#          real member directory, and /var/lib/rancher/rke2/db (the Kine/SQLite
+#          location) does not exist. So RKE2's default *is* etcd, as a standalone
+#          process — which is what the Sidero post said and the RKE2 datastore docs
+#          led me to doubt. Nothing to normalise, so --datastore=etcd leaves it
+#          alone; asking for cluster-init would swap a standalone etcd for an
+#          embedded one and change the thing under test.
+#   k0s  — `k0s install controller --single` runs
+#          /var/lib/k0s/bin/kine --endpoint=sqlite://file:/var/lib/k0s/db/state.db,
+#          with no /var/lib/k0s/etcd at all. spec.storage.type's kubebuilder default
+#          says etcd, but single-node mode does not honour it, and the blog's "K0s
+#          also uses embedded etcd" is not what this command produces. So k0s is the
+#          distro that genuinely needs --datastore=etcd, via a config file.
+#   kairos — bundled k3s with no cluster-init: SQLite behind Kine.
+#   canonical — an etcd process on 2379 (k8s-dqlite was removed in 1.36).
 datastore_expect() { # distro -> short label
   local d="$1"
   case "$d" in
-    # These two follow whichever mode we are in: SQLite really is their default,
-    # and both ship etcd behind the same cluster-init switch.
-    rke2|kairos)
+    rke2)      printf 'etcd' ;;
+    kairos)
       if [ "$DATASTORE" = etcd ]; then printf 'etcd (embedded)'; else printf 'sqlite (kine)'; fi ;;
     # k3s is etcd in both tables: the blog's inclusion rule is "could grow an HA
     # control plane", and a sqlite k3s cannot, so --cluster-init is not a knob.
     k3s)       printf 'etcd (embedded)' ;;
-    k0s)       printf 'etcd (k0s-managed)' ;;
+    k0s)
+      if [ "$DATASTORE" = etcd ]; then printf 'etcd (k0s-managed)'; else printf 'sqlite (kine)'; fi ;;
     kubeadm)   printf 'etcd (static pod)' ;;
     talos)     printf 'etcd (appliance service)' ;;
-    canonical) printf 'etcd (snap)' ;;
+    canonical) printf 'etcd' ;;
     *)         printf 'unknown' ;;
   esac
 }
@@ -267,14 +286,59 @@ datastore_expect() { # distro -> short label
 # The order is deliberate: a SQLite file beats a listening 2379. A node that was
 # once initialised on SQLite keeps the file even after someone points it at etcd,
 # and that is precisely the row nobody would notice.
+# Matching is per line and anchored, not a substring test over the whole blob: the
+# ETCD_BIN evidence line carries a path that can contain "etcd" (on RKE2 it is
+# literally ".../server/db/etcd/config"), and a loose test would let one line answer
+# for another.
 classify_datastore() {
-  local probe="$1"
-  case "$probe" in
-    *SQLITE:*)   printf 'sqlite (kine)' ;;
-    *ETCD_POD*)  printf 'etcd (static pod)' ;;
-    *ETCD_PROC*) printf 'etcd' ;;
-    *ETCD_PORT*) printf 'etcd (embedded)' ;;
-    *)           printf 'unknown' ;;
+  local probe="$1" line
+  local sqlite=0 pod=0 proc=0 port=0 apisrv=""
+  while IFS= read -r line; do
+    case "$line" in
+      SQLITE:*)       sqlite=1 ;;
+      ETCD_POD)       pod=1 ;;
+      ETCD_PROC)      proc=1 ;;
+      ETCD_PORT)      port=1 ;;
+      APISERVER_DS:*) apisrv="${line#APISERVER_DS:}" ;;
+    esac
+  done <<<"$probe"
+
+  # The apiserver's own endpoint is the strongest evidence there is: it says what the
+  # API server is talking to *right now*. A SQLite file can be stale left-over from a
+  # cluster that was moved to etcd, and an etcd process can be an unrelated one, so
+  # when the apiserver speaks, it answers first.
+  if [ -n "$apisrv" ]; then
+    case "$apisrv" in
+      *kine*) printf 'sqlite (kine)'; return ;;
+    esac
+    if [ "$pod" = 1 ]; then printf 'etcd (static pod)'
+    elif [ "$proc" = 1 ]; then printf 'etcd'
+    else printf 'etcd (embedded)'
+    fi
+    return
+  fi
+
+  # No apiserver visible (Talos-style layout, or the probe could not read the
+  # process): fall back to the artefacts, SQLite still beating a listening 2379.
+  if [ "$sqlite" = 1 ]; then printf 'sqlite (kine)'
+  elif [ "$pod" = 1 ]; then printf 'etcd (static pod)'
+  elif [ "$proc" = 1 ]; then printf 'etcd'
+  elif [ "$port" = 1 ]; then printf 'etcd (embedded)'
+  else printf 'unknown'
+  fi
+}
+
+# datastore_kind <label> — collapse a label to what matters for a comparison.
+# Labels carry prose no probe can reproduce: "(static pod)", "(embedded)" and
+# "(appliance service)" describe how the distro supervises etcd, which the node does
+# not tell us. Comparing the strings would warn on every kubeadm, Talos and k0s run,
+# and a warning that always fires is a warning nobody reads. So expectations are
+# checked as etcd vs sqlite, and only a genuine engine mismatch is a warning.
+datastore_kind() {
+  case "$1" in
+    sqlite*) printf 'sqlite' ;;
+    etcd*)   printf 'etcd' ;;
+    *)       printf 'unknown' ;;
   esac
 }
 
@@ -292,8 +356,24 @@ for f in /var/lib/rancher/k3s/server/db/state.db \
          /var/lib/k0s/db/state.db; do
   [ -e "$f" ] && echo "SQLITE:$f"
 done
+# What the API server is actually talking to. This is the only token that answers the
+# question instead of hinting at it: k0s points kube-apiserver at
+# unix:/run/k0s/kine/kine.sock:2379 while its own CLI still prints "type: etcd" as the
+# default, so config files and kubebuilder defaults are both weaker evidence.
+for p in $(pgrep -f 'kube-apiserver' 2>/dev/null); do
+  v=$(tr '\0' '\n' < "/proc/$p/cmdline" 2>/dev/null | grep -m1 '^--etcd-servers=')
+  [ -n "$v" ] || continue
+  echo "APISERVER_DS:${v#--etcd-servers=}"
+  break
+done
 [ -e /etc/kubernetes/manifests/etcd.yaml ] && echo ETCD_POD
-pgrep -x etcd >/dev/null 2>&1 && echo ETCD_PROC
+for p in $(pgrep -x etcd 2>/dev/null); do
+  echo ETCD_PROC
+  # No sudo needed: vm_run already elevates (sudo on Ubuntu, a root-capable shell
+  # elsewhere), and /proc/<pid>/exe is only readable by root.
+  echo "ETCD_BIN:$(readlink /proc/$p/exe 2>/dev/null || echo unknown)"
+  break
+done
 awk 'NR > 1 && $4 == "0A" && $2 ~ /:094B$/ {found = 1}
      END {if (found) print "ETCD_PORT"}' /proc/net/tcp /proc/net/tcp6 2>/dev/null
 true

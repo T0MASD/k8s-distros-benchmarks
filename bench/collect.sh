@@ -229,7 +229,10 @@ jq -n \
        detail: ($meta[0].datastore_detail // null),
        expected: ($meta[0].datastore_expected // null),
        mode: ($meta[0].datastore_mode // "default"),
-       mismatch: ($meta[0].datastore_mismatch // false)
+       mismatch: ($meta[0].datastore_mismatch // false),
+       # false only for Talos, where there is no shell to probe: the label there is a
+       # statement about the image, not an observation, and the report says so.
+       probed: ($meta[0].datastore_probed // true)
      },
      versions: {
        kubernetes: ($meta[0].running_kubelet // null),
