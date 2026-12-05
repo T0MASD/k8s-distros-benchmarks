@@ -72,7 +72,11 @@ fi
 # quietly be averaged over samples from a different VM. Recreating costs a few
 # seconds and guarantees every sample in a row came from this run's windows.
 if [ "$CHECK_PROM" = 1 ] && command -v docker >/dev/null 2>&1 \
-   && docker inspect bench-prometheus >/dev/null 2>&1; then
+   && (cd "$BENCH_DIR/observe" && docker compose ps --status running --services 2>/dev/null) \
+        | grep -qx prometheus; then
+  # (asked compose, not `docker inspect bench-prometheus`: compose names the
+  # container after the project — immutable-bench-prometheus — so the name check
+  # was never true and this whole block silently never ran.)
   log "recreating the observer stack (fresh target mount, empty TSDB for this run)"
   (cd "$BENCH_DIR/observe" && docker compose up -d --force-recreate prometheus grafana >/dev/null 2>&1) \
     || warn "could not recreate the observers — reusing the running ones"
