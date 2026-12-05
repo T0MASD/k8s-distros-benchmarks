@@ -145,7 +145,11 @@ jq -n --arg d "$NAME" --arg at "$ready_at" --argjson w "$WINDOW" \
   '{distro:$d, run_id:"selftest", ready_at:$at, settle_minutes:1, idle_minutes:$w}' > "$STATE/$NAME/ready"
 jq -n --arg os ubuntu --argjson mem "${VM_MEMORY}" --argjson cpus "${VM_CPUS}" \
   '{distro:"'"$NAME"'", os:$os, boot:"disk", memory_mb:$mem, cpus:$cpus,
-    installer_version:"selftest", running_kubelet:"v0.0.0-selftest", target_k8s_minor:"0.0"}' > "$STATE/$NAME/meta.json"
+    installer_version:"selftest", running_kubelet:"v0.0.0-selftest", target_k8s_minor:"0.0",
+    datastore_label:"etcd (embedded)",
+    datastore_detail:"ETCD_PORT (synthetic, for the selftest)",
+    datastore_expected:"etcd (embedded)", datastore_mode:"default", datastore_mismatch:false}' \
+    > "$STATE/$NAME/meta.json"
 
 # Keyed on the selftest label rather than the distro: even with the leg's target
 # file moved aside, a stale series can still carry distro="<name>", and watching
@@ -169,6 +173,16 @@ expect="$(python3 -c 'print(int((4 - 1.4 - 0.2 - 1.3) * 1024**3))')"
 log "selftest: mem_bytes=$got (synthetic expectation ~${expect}, tolerance is the averaging window)"
 awk -v g="$got" -v e="$expect" 'BEGIN{ d=(g-e)/e; if (d<0) d=-d; exit !(d < 0.25) }' \
   || die "selftest: mem_bytes is off by more than 25% — the query or the labels are wrong"
+
+# What provisioning recorded has to survive into the row. The datastore label and
+# the observer versions are the only things that let a reader tell the two tables
+# apart, neither is recomputed at report time, and a silent drop here would leave a
+# table that looks sourced and is not.
+jq -e '.datastore.label == "etcd (embedded)" and .datastore.mode == "default"' "$out" >/dev/null \
+  || die "selftest: collect.sh did not carry the recorded datastore into the row"
+[ "$(jq -r '.observers.node_exporter_as_run' "$out")" = "1.13.1-fake" ] \
+  || die "selftest: the row does not say which node_exporter built it (got '$(jq -r '.observers.node_exporter_as_run' "$out")')"
+log "selftest: row carries datastore='$(jq -r '.datastore.label' "$out")' node_exporter=$(jq -r '.observers.node_exporter_as_run' "$out") prometheus=$(jq -r '.observers.prometheus_as_run' "$out")"
 
 # Exact checks. The fake exporter deliberately serves four filesystems: `/` on
 # ext4 (20 GiB, 12 GiB free) and `/var` on xfs (4 GiB, 3 GiB free), which are the

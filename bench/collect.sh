@@ -141,6 +141,29 @@ jq -Rn '[inputs | select(length > 0) | split("\t") as $f
 kernel="$(curl -fsSL --max-time 30 --data-urlencode 'query=node_uname_info{distro="'"$DISTRO"'"}' --data "time=$end" \
           "$PROM_URL/api/v1/query" 2>/dev/null | jq -r '.data.result[0].metric.release // empty')"
 
+# Which observer build actually produced this row. The measurement stack is pinned
+# in versions.conf, but a stack started by hand can be anything at all — and one
+# suite here was scraped by a `:latest` Prometheus while the lock file said v3.16.0.
+# A row should say what scraped it instead of assuming the pin was honoured.
+obs_image() { # service -> image as run, or unknown
+  local id
+  command -v docker >/dev/null 2>&1 || { printf 'unknown'; return; }
+  # the tags come from the lock: docker-compose.yaml refuses to render without them
+  id="$(cd "$BENCH_DIR/observe" \
+        && PROMETHEUS_IMAGE="$(lock_get PROMETHEUS_IMAGE)" GRAFANA_IMAGE="$(lock_get GRAFANA_IMAGE)" \
+           docker compose ps -q "$1" 2>/dev/null | head -1)"
+  if [ -n "$id" ]; then docker inspect --format '{{.Config.Image}}' "$id" 2>/dev/null || printf 'unknown'
+  else printf 'unknown'; fi
+}
+prom_running="$(obs_image prometheus)"
+grafana_running="$(obs_image grafana)"
+# Which node_exporter built these numbers matters more than it looks: the metric
+# names, and therefore every column, are its choice. Asked of Prometheus rather
+# than the node, so this stays a read-only act.
+ne_running="$(curl -fsSL --max-time 30 --data-urlencode 'query=node_exporter_build_info{distro="'"$DISTRO"'"}' --data "time=$end" \
+              "$PROM_URL/api/v1/query" 2>/dev/null | jq -r '.data.result[0].metric.version // empty')"
+[ -n "$ne_running" ] || ne_running=unknown
+
 coverage="$(awk -F'\t' '$1=="scrape_coverage"{print $2}' "$metrics_tsv")"
 case "${coverage:-}" in
   ""|null) die "$DISTRO: Prometheus never saw node-exporter during the window — check 'make bench-observe' and $(state_dir "$DISTRO")/serial.log" ;;
@@ -175,12 +198,19 @@ jq -n \
   --slurpfile meta "$state/meta.json" \
   --slurpfile lock "$LOCK_FILE" \
   --arg kernel "$kernel" \
+  --arg prom_running "$prom_running" --arg grafana_running "$grafana_running" \
+  --arg ne_running "$ne_running" \
   '{
      distro: $distro,
      run_id: $run_id,
      window: {start: $start, end: $end, minutes: $minutes},
      metrics: $m[0],
      kernel: $kernel,
+     observers: {
+       prometheus_as_run: $prom_running,
+       grafana_as_run: $grafana_running,
+       node_exporter_as_run: $ne_running
+     },
      continuity: {
        up_coverage: $m[0].scrape_coverage,
        samples: $m[0].scrape_samples,

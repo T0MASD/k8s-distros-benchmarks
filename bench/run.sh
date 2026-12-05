@@ -93,6 +93,21 @@ fi
 # longer on disk), and the TSDB carries series from earlier runs, so a row could
 # quietly be averaged over samples from a different VM. Recreating costs a few
 # seconds and guarantees every sample in a row came from this run's windows.
+#
+# The observers are part of the measurement, so they are pinned like everything
+# else, and the tags are handed to compose *here* rather than only in the Makefile:
+# this block recreates the stack, and a compose call without the tags used to fall
+# back to :latest. It happened — a whole suite was scraped by an unpinned Prometheus
+# while every row recorded the pinned version from the lock file. docker-compose.yaml
+# now refuses to render without them, which is the same failure with a message
+# instead of a quiet substitution.
+PROM_IMAGE="$(lock_get PROMETHEUS_IMAGE)"
+GRAF_IMAGE="$(lock_get GRAFANA_IMAGE)"
+{ [ -n "$PROM_IMAGE" ] && [ -n "$GRAF_IMAGE" ]; } \
+  || die "versions.lock.json has no PROMETHEUS_IMAGE/GRAFANA_IMAGE — run: make versions-refresh"
+export PROMETHEUS_IMAGE="$PROM_IMAGE" GRAFANA_IMAGE="$GRAF_IMAGE"
+log "observers pinned: prometheus=$PROM_IMAGE grafana=$GRAF_IMAGE node_exporter=$(lock_get NODE_EXPORTER_IMAGE)"
+
 if [ "$CHECK_PROM" = 1 ] && command -v docker >/dev/null 2>&1 \
    && (cd "$BENCH_DIR/observe" && docker compose ps --status running --services 2>/dev/null) \
         | grep -qx prometheus; then
@@ -106,6 +121,14 @@ if [ "$CHECK_PROM" = 1 ] && command -v docker >/dev/null 2>&1 \
     curl -fsS --max-time 3 "${BENCH_PROM_URL:-http://127.0.0.1:9090}/-/ready" >/dev/null 2>&1 && break
     sleep 1
   done
+  # Pinned on paper is not pinned in the container, and the row is worthless if the
+  # collector drifted: ask compose what is actually running and say so.
+  prom_cid="$(cd "$BENCH_DIR/observe" && docker compose ps -q prometheus 2>/dev/null | head -1)"
+  if [ -n "$prom_cid" ]; then
+    prom_run="$(docker inspect --format '{{.Config.Image}}' "$prom_cid" 2>/dev/null || true)"
+    [ "$prom_run" = "$PROM_IMAGE" ] \
+      || warn "Prometheus is running '${prom_run:-nothing}', not the pinned $PROM_IMAGE — the measurement stack must not float between runs (docker compose up -d --force-recreate prometheus)"
+  fi
 fi
 
 if [ "$FETCH" = 1 ]; then

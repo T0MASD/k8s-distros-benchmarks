@@ -137,6 +137,7 @@ def aggregate(runs: list[dict]) -> dict:
     conts = [r.get("continuity") or {} for r in runs]
     covs = [c.get("up_coverage") for c in conts if isinstance(c.get("up_coverage"), (int, float))]
     ds = runs[0].get("datastore") or {}
+    obs = runs[0].get("observers") or {}
     # One row is one distro+datastore, so every run inside it should agree; if it
     # does not, something re-ran a leg under a different mode and the pair key
     # above has already failed to catch it. Say so instead of averaging quietly.
@@ -146,6 +147,7 @@ def aggregate(runs: list[dict]) -> dict:
         "distro": runs[0].get("distro") or "?",
         "kubernetes": versions.get("kubernetes") or "—",
         "datastore": sorted(labels)[0] if labels else "unknown",
+        "observers": obs,
         "datastore_detail": ds.get("detail"),
         "datastore_mode": ds.get("mode") or "default",
         # unverified = the probe could not see anything and the label is only what
@@ -236,6 +238,17 @@ def footer_notes(rows: dict[str, dict], baseline: str, base: dict | None,
     if mixed:
         lines.append("ONE distro averaged over two datastores, do not quote these: "
                      + ", ".join(sorted(set(mixed))))
+
+    # Say what scraped the data. The stack is pinned, but a hand-started observer
+    # is a real possibility and a node_exporter change moves metric names, which
+    # moves columns — two rows measured by two different collectors are not one
+    # comparison, and the table should admit that rather than hide it.
+    proms = sorted({str((r.get("observers") or {}).get("prometheus_as_run") or "—") for r in rows.values()})
+    nes = sorted({str((r.get("observers") or {}).get("node_exporter_as_run") or "—") for r in rows.values()})
+    if proms != ["—"] or nes != ["—"]:
+        lines.append("observers: prometheus " + ", ".join(proms) + " · node_exporter " + ", ".join(nes))
+        if len(proms) > 1 or len(nes) > 1:
+            lines.append("  more than one observer build appears in this table — these rows are not one comparison")
 
     multi = [r for r in rows.values() if r["runs"] > 1]
     if multi:

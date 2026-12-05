@@ -11,7 +11,12 @@
 # traffic, and it is identical for every distro.
 services:
   prometheus:
-    image: ${PROMETHEUS_IMAGE:-quay.io/prometheus/prometheus:latest}
+    # Pinned, and required: no `:-...latest` fallback here on purpose. bench/run.sh
+    # recreates this stack at the start of every suite, and when that call was made
+    # without the pinned tag these defaults silently won — a suite ran against
+    # whatever :latest meant that day, while the results recorded the pinned
+    # version from the lock file. Compose now refuses to start instead.
+    image: ${PROMETHEUS_IMAGE:?PROMETHEUS_IMAGE is not set — run 'make bench-observe', 'make bench-suite' or export it from versions.lock.json}
     container_name: immutable-bench-prometheus
     command:
       - --config.file=/etc/prometheus/prometheus.yml
@@ -32,7 +37,7 @@ services:
     restart: unless-stopped
 
   grafana:
-    image: ${GRAFANA_IMAGE:-grafana/grafana:latest}
+    image: ${GRAFANA_IMAGE:?GRAFANA_IMAGE is not set — run 'make bench-observe' or export it from versions.lock.json}
     container_name: immutable-bench-grafana
     environment:
       GF_AUTH_ANONYMOUS_ENABLED: "true"

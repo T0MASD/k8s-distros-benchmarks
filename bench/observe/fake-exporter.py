@@ -78,6 +78,13 @@ class Handler(BaseHTTPRequestHandler):
         emit("node_uname_info", 1,
              {"nodename": self.distro, "release": "6.12.0-fake", "sysname": "Linux",
               "machine": "x86_64", "distro": self.distro})
+        # Real exporters emit this, and collect.sh now records which node_exporter
+        # built the row — the metric names, and so every column, are its choice. The
+        # fake one has to serve it or the selftest would only ever exercise the
+        # "unknown" branch of that recording.
+        emit("node_exporter_build_info", 1,
+             {"version": "1.13.1-fake", "branch": "selftest", "goarch": "amd64",
+              "goos": "linux", "distro": self.distro})
 
         body = ("\n".join(lines) + "\n").encode()
         self.send_response(200)
