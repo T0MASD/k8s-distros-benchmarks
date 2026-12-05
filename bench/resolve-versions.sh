@@ -282,11 +282,14 @@ r_kairos_asset() {
     case "$n" in *-"${variant}"-amd64*) ;; *) continue ;; esac
     case "$n" in *"-v${clean}-"*) ;; *) continue ;; esac
     if [ "$flavor" != "generic" ]; then
-      # one pattern in one variable: writing it with the quotes interleaved
-      # (star-dash-quote-flavor-quote-v-quote-KM-quote-dot-star) trips SC2140 and
-      # is easy to get wrong when the flavour and the minor are glued together
+      # The pattern has to be unquoted where it is used: in `case`, a *quoted*
+      # pattern is matched literally, so `case "$n" in "$pat")` never matches a
+      # glob and every asset is dropped — "cannot find a Kairos ISO" while the ISO
+      # is sitting right there in the release. [[ x == $pat ]] matches as a pattern
+      # without word-splitting it.
       pat="*-${flavor}v${KM}.*"
-      case "$n" in "$pat") ;; *) continue ;; esac
+      # shellcheck disable=SC2254  # $pat is deliberately a pattern, not a string
+      [[ "$n" == $pat ]] || continue
     fi
     best="$n"
   done <<< "$(printf '%s\n' "$names" | sort -V)"

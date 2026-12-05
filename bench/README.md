@@ -188,11 +188,15 @@ machine than everyone else. Those targets are inert in a fresh clone (see
   publishable network figures, move to a tap/bridge and re-run everything.
 * **Immutable OS disk accounting is a trap.** The blog found Kairos reporting
   124 GB for a 6.4 GB install because parts of root are remounted read-only and
-  into RAM disks. This lab is *mostly* immutable OSes, so the disk query sums the
-  mounts that actually hold the install (`/`, `/oem`, `/usr/local`,
-  `/run/initramfs/cos-state`, `/system/state`, `/var/lib`) and excludes
-  `tmpfs`/`overlay`/`squashfs`. Sanity-check it against `df` inside the guest
-  before trusting a row.
+  into RAM disks. This lab is *mostly* immutable OSes, so the disk query sums an
+  explicit allowlist of the mounts that hold an install (`FS_MOUNTS` in
+  `bench/collect.sh`: `/`, `/var`, `/oem`, `/usr/local`,
+  `/run/initramfs/cos-state`, `/system/state`, `/boot`, …) and excludes the
+  pseudo-filesystems (`tmpfs`, `overlay`, `squashfs`, `erofs`, …) that would bill
+  RAM as disk. Talos has no `/` series at all, so a naive query on `/` returns
+  nothing for it. Sanity-check a row against `df` inside the guest
+  (`bench/vm.sh ssh <distro> df -h`) before publishing it, and remember
+  `bench/check-queries.py` keeps the Grafana panels on the same allowlist.
 * **CNIs differ**, because each distro's default is kept: Flannel for kubeadm and
   Talos, kube-router for k0s, Canal for RKE2, k3s's own for k3s/Kairos, the snap's
   for Canonical. That is part of what "this distribution" means, but it is also a
@@ -205,6 +209,13 @@ machine than everyone else. Those targets are inert in a fresh clone (see
 * `canonical` recommends 8 GB of RAM; the lab keeps 4096 MB for comparability, so
   that leg is the likeliest to need `VM_MEMORY` raised — if it does, every row has
   to be re-run at the new shape.
+* **Canonical can lag a whole minor.** The `k8s` snap publishes tracks as
+  `<minor>-classic`, and a given minor may exist only on candidate/edge: when this
+  was written, 1.37 had no stable channel, so the harness measures
+  `1.36-classic/stable` and says so. The row prints the version the node actually
+  ran, and `make versions` prints where the channel came from. Measuring
+  `<minor>-classic/candidate` is one line in `versions.conf`
+  (`CANONICAL_K8S_RISK=candidate`), but it changes what "its own defaults" means.
 * `k0s` usually trails by one patch release; the report prints the version each
   node actually reported rather than the one requested.
 
