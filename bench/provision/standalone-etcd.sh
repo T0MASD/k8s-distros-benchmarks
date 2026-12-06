@@ -94,11 +94,16 @@ etcd_standalone_install() { # distro
   for f in ca.crt server.crt server.key client.crt client.key; do
     vm_scp "$d" "$work/tls/$f" "/tmp/$f" || die "$d: could not copy etcd cert $f"
   done
+  # Explicit file names, never a glob: $ETCD_DIR is mode 700 root (line above),
+  # and on Hadron the ssh login shell is unprivileged — vm_run only elevates on
+  # Ubuntu — so the shell cannot traverse the directory to expand $ETCD_DIR/tls/*.key.
+  # The glob silently matches nothing, the literal reaches chmod, and the Kairos leg
+  # dies with "cannot access .../*.key" while the identical Ubuntu leg sails through.
   vm_run "$d" "set -e
-    sudo cp /tmp/ca.crt /tmp/server.crt $ETCD_DIR/tls/
-    sudo cp /tmp/server.key /tmp/client.crt /tmp/client.key $ETCD_DIR/tls/
-    sudo chmod 600 $ETCD_DIR/tls/*.key
-    sudo chmod 644 $ETCD_DIR/tls/*.crt
+    sudo cp /tmp/ca.crt /tmp/server.crt /tmp/client.crt $ETCD_DIR/tls/
+    sudo cp /tmp/server.key /tmp/client.key $ETCD_DIR/tls/
+    sudo chmod 600 $ETCD_DIR/tls/server.key $ETCD_DIR/tls/client.key
+    sudo chmod 644 $ETCD_DIR/tls/ca.crt $ETCD_DIR/tls/server.crt $ETCD_DIR/tls/client.crt
     rm -f /tmp/ca.crt /tmp/server.crt /tmp/server.key /tmp/client.crt /tmp/client.key
   " || die "$d: could not install the etcd certs"
 
