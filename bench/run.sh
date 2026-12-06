@@ -3,38 +3,28 @@
 # run.sh — the whole comparison: images up, distros provisioned, each left idle
 # for the measured window, metrics collected, report printed.
 #
-#   bench/run.sh                            # all seven distros, 10m settle + 60m idle
+#   bench/run.sh                            # all seven, 10m settle + 60m idle (~8.5h)
 #   bench/run.sh --distros=kubeadm,talos    # a slice
 #   bench/run.sh --quick                    # 5m settle + 15m idle, to prove the plumbing
 #   bench/run.sh --parallel                 # idle them together (needs host CPU/RAM to spare)
 #   bench/run.sh --runs=3                   # average each distro over 3 idle windows
-#   bench/run.sh --datastore=etcd           # normalise every distro that can choose
-#   bench/run.sh --load                     # after each idle window, also measure a load window
-#   bench/run.sh --load-only                # skip the idle window: settle, then measure the load
-#                                           #   (BENCH_LOAD_PODS=50, BENCH_LOAD_WINDOW=600 by default)
-#                                           # onto etcd; the blog's own criteria
-#                                           # ("control plane and etcd—or embedded
-#                                           # etcd—on each node", SQLite builds not
-#                                           # tested). Kairos and k0s are the rows
-#                                           # this changes; RKE2 already ships a
-#                                           # standalone etcd, so its etcd mode is a
-#                                           # deliberate no-op.
+#   bench/run.sh --datastore=etcd           # normalise every distro that can choose onto
+#                                           #   etcd (the blog's criteria); k0s and Kairos
+#                                           #   are the rows this changes, RKE2 already
+#                                           #   ships a standalone etcd
+#   bench/run.sh --load                     # also measure a load window after the idle one
+#   bench/run.sh --load-only                # skip the idle window (BENCH_LOAD_PODS=50,
+#                                           #   BENCH_LOAD_WINDOW=600)
 #   bench/run.sh --no-teardown              # leave the VMs up for inspection
 #
-# Exploratory rows (an unreleased Talos, a different Talos configuration) come from
-# the environment rather than a flag, so the published lock is never touched:
+# Exploratory rows come from the environment, never from the lock, so they cannot
+# rewrite a published pin; each records a variant label and report.py keeps them
+# apart (publish with --variant default):
 #
 #   BENCH_OVERRIDE_TALOS_VERSION=v1.15.0-beta.0 bench/run.sh --distros=talos
 #   BENCH_TALOS_EXTRA_KERNEL_ARGS=console=ttyS0 bench/run.sh --distros=talos
 #
-# Both record a variant label in the row (talos-v1.15.0-beta.0, dashboard-on), and
-# report.py keeps those rows apart from the pinned ones — publish with --variant
-# default. See bench/README.md.
-#
-# Wall clock, measured on the 2026-12-05 suite: provisioning is ~2m for an Ubuntu
-# leg (Talos and Kairos longer, they boot an installer ISO), so a leg is about
-# 2m + 10m settle + 60m idle ≈ 72m and a full seven-distro run ≈ 8.4h. --quick is
-# around 3-4h. Plan for it, or run a slice with --distros=.
+# Method, fairness rules and known limits: bench/README.md.
 # ==============================================================================
 set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
@@ -171,18 +161,21 @@ provision_one() {
   BENCH_SETTLE="$SETTLE_MINUTES" BENCH_IDLE="$IDLE_MINUTES" "$BENCH_DIR/provision.sh" "$d"
 }
 
-idle_and_collect() {
-  local d="$1" run_n="$2"
-  local state; state="$(state_dir "$d")"
+# Both windows are measured from the same instant: provisioning's ready marker plus
+# the settle period. One derivation, so the idle and load rows of a leg cannot
+# quietly disagree about where their window begins.
+window_start() { # distro -> epoch seconds
+  local d="$1" state; state="$(state_dir "$d")"
   [ -f "$state/ready" ] || die "$d: no ready marker"
   local ready_at settle
   ready_at="$(jq -r .ready_at "$state/ready")"
   settle="$(jq -r .settle_minutes "$state/ready")"
-  local start=$(( $(python3 -c 'import sys,datetime;print(int(datetime.datetime.fromisoformat(sys.argv[1].replace("Z","+00:00")).timestamp()))' "$ready_at") + settle * 60 ))
-  local end=$(( start + IDLE_MINUTES * 60 ))
-  local now left
-  now="$(date +%s)"
-  left=$(( end - now ))
+  echo $(( $(python3 -c 'import sys,datetime;print(int(datetime.datetime.fromisoformat(sys.argv[1].replace("Z","+00:00")).timestamp()))' "$ready_at") + settle * 60 ))
+}
+
+idle_and_collect() {
+  local d="$1" run_n="$2"
+  local left=$(( $(window_start "$d") + IDLE_MINUTES * 60 - $(date +%s) ))
   if [ "$left" -gt 0 ]; then
     log "$d: idle window — ${left}s of quiet ahead (no ssh, no API calls, nothing but the scrape)"
     sleep "$left"
@@ -194,14 +187,7 @@ idle_and_collect() {
 
 load_and_collect() { # the occupied-cluster table: bench/load.sh explains the fairness rules
   local d="$1" run_n="$2"
-  local state; state="$(state_dir "$d")"
-  [ -f "$state/ready" ] || die "$d: no ready marker"
-  local ready_at settle
-  ready_at="$(jq -r .ready_at "$state/ready")"
-  settle="$(jq -r .settle_minutes "$state/ready")"
-  local start=$(( $(python3 -c 'import sys,datetime;print(int(datetime.datetime.fromisoformat(sys.argv[1].replace("Z","+00:00")).timestamp()))' "$ready_at") + settle * 60 ))
-  local now left
-  now="$(date +%s)"; left=$(( start - now ))
+  local left=$(( $(window_start "$d") - $(date +%s) ))
   if [ "$left" -gt 0 ]; then
     log "$d: settling ${left}s before the load phase"
     sleep "$left"
@@ -236,7 +222,7 @@ for run_n in $(seq 1 "$RUNS"); do
     done
     declare -A legpid=()
     for d in "${provisioned[@]}"; do
-      idle_and_collect "$d" "$run_n" & legpid["$d"]=$!
+      collect_all "$d" "$run_n" & legpid["$d"]=$!
     done
     for d in "${!legpid[@]}"; do
       # wait on each leg by pid so the failure names the distro rather than
@@ -251,7 +237,7 @@ for run_n in $(seq 1 "$RUNS"); do
       # every distro that was fine, and the fix is usually minutes while the lost
       # measurements are hours. Failures are recorded, reported at the end, and
       # reflected in the exit status.
-      if provision_one "$d" && idle_and_collect "$d" "$run_n"; then
+      if provision_one "$d" && collect_all "$d" "$run_n"; then
         ok+=("$d")
       else
         failed+=("run $run_n: $d")

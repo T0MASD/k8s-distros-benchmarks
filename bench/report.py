@@ -490,42 +490,44 @@ def load_cell(r: dict, key: str, base: dict | None) -> str:
     return txt
 
 
-def render_text(rows: dict[str, dict], baseline: str, datastore_filter: str | None = None) -> str:
+def table_rows(rows: dict[str, dict], baseline: str, sep: str) -> tuple[list[str], list[list[str]], dict | None]:
+    """(headers, body, baseline) shared by every format: one sort, one cells(), one
+    baseline — three renderers disagreeing about ordering would be a silent bug."""
     base = baseline_row(rows, baseline)
-    lines: list[str] = []
-    lines.append("".join(f"{h:<{w}}" for h, w in zip(HEADERS, WIDTHS)).rstrip())
-    lines.append("-" * len(lines[0]))
-    for r in sorted(rows.values(), key=row_sort_key):
-        line = "".join(f"{c:<{w}}" for c, w in zip(cells(r, base), WIDTHS)).rstrip()
-        lines.append(line)
+    body = [cells(r, base, sep=sep) for r in sorted(rows.values(), key=row_sort_key)]
+    return HEADERS, body, base
+
+
+def render_text(rows: dict[str, dict], baseline: str, datastore_filter: str | None = None) -> str:
+    headers, body, base = table_rows(rows, baseline, " ")
+    lines = ["".join(f"{h:<{w}}" for h, w in zip(headers, WIDTHS)).rstrip(), "-" * 80]
+    lines += ["".join(f"{c:<{w}}" for c, w in zip(row, WIDTHS)).rstrip() for row in body]
     lines.append("")
-    lines.extend(footer_notes(rows, baseline, base, datastore_filter))
+    lines += footer_notes(rows, baseline, base, datastore_filter)
     return "\n".join(lines)
 
 
 def render_markdown(rows: dict[str, dict], baseline: str, datastore_filter: str | None = None) -> str:
-    base = baseline_row(rows, baseline)
-    out = ["| " + " | ".join(HEADERS) + " |", "|" + "---|" * len(HEADERS)]
-    for r in sorted(rows.values(), key=row_sort_key):
-        out.append("| " + " | ".join(cells(r, base, sep="<br>")) + " |")
+    headers, body, base = table_rows(rows, baseline, "<br>")
+    out = ["| " + " | ".join(headers) + " |", "|" + "---|" * len(headers)]
+    out += ["| " + " | ".join(row) + " |" for row in body]
     out.append("")
-    out.extend(footer_notes(rows, baseline, base, datastore_filter))
+    out += footer_notes(rows, baseline, base, datastore_filter)
     return "\n".join(out)
 
 
 def render_html(rows: dict[str, dict], baseline: str, datastore_filter: str | None = None) -> str:
     import html as _html
 
-    base = baseline_row(rows, baseline)
-    print("<table border=1 cellpadding=6 style='font-family:ui-monospace,monospace'>")
-    print("<tr>" + "".join(f"<th>{_html.escape(h)}</th>" for h in HEADERS) + "</tr>")
-    for r in sorted(rows.values(), key=row_sort_key):
-        tds = [f"<td><b>{_html.escape(c)}</b></td>" if i == 0 else f"<td>{_html.escape(c)}</td>"
-               for i, c in enumerate(cells(r, base))]
-        print("<tr>" + "".join(tds) + "</tr>")
-    print("</table>")
-    note = "<p>" + "<br>".join(_html.escape(l) for l in footer_notes(rows, baseline, base, datastore_filter)) + "</p>"
-    print(note)
+    headers, body, base = table_rows(rows, baseline, " ")   # " " keeps cells plain text under escape()
+    esc = _html.escape
+    out = ["<table border=1 cellpadding=6 style='font-family:ui-monospace,monospace'>",
+           "<tr>" + "".join(f"<th>{esc(h)}</th>" for h in headers) + "</tr>"]
+    out += ["<tr>" + "".join(f"<td><b>{esc(c)}</b></td>" if i == 0 else f"<td>{esc(c)}</td>"
+                             for i, c in enumerate(row)) + "</tr>" for row in body]
+    out.append("</table>")
+    out.append("<p>" + "<br>".join(esc(l) for l in footer_notes(rows, baseline, base, datastore_filter)) + "</p>")
+    return "\n".join(out)
 
 
 def main() -> int:
@@ -585,7 +587,7 @@ def main() -> int:
     elif args.format == "markdown":
         print(render_markdown(rows, args.baseline, args.datastore))
     elif args.format == "html":
-        render_html(rows, args.baseline, args.datastore)
+        print(render_html(rows, args.baseline, args.datastore))
     else:
         print(render_text(rows, args.baseline, args.datastore))
     return 0

@@ -4,32 +4,15 @@
 #
 #   bench/load.sh k3s --out bench/results/k3s-<run>-r1-load.json
 #
-# The idle tables say what a cluster costs while nobody uses it; this says what
-# it costs while everybody does, on the same 2 vCPU / 4 GB shape with the same
-# observer stack. The workload is deliberately the same everywhere, or the
-# table stops being a comparison:
-#
-#   * payload: the pinned pause image (PAUSE_IMAGE in the lock). Its digest is
-#     recorded from each node's own containerStatuses afterwards, so a reader
-#     can verify every row ran the same bytes — a claim, checked at the node.
-#   * LOAD_PODS bare pods applied in one kubectl call, after a single warmup
-#     pod has gone Ready: the warmup takes the one-time image pull out of the
-#     timed path, so the clock measures scheduling and CNI, not a registry.
-#   * the measured window starts at the LAST pod Ready, not at the apply — an
-#     early pod measuring its distro's quiet minutes while a late pod is still
-#     queueing would reward the slowest scheduler.
-#   * during the window the API sees the same light polling everywhere (a list
-#     of pods and nodes every 10s): an occupied cluster is also a cluster whose
-#     API is being read, and that is control-plane work this harness can bill.
-#   * pod latencies come from node-side timestamps only (creationTimestamp vs
-#     the Ready condition's lastTransitionTime — one clock per cluster).
-#   * tolerations for the control-plane taints, so bare pods land on the one
-#     node of every distro alike.
-#
-# A distro that cannot get all pods Ready within BENCH_LOAD_READY_TIMEOUT does
-# not get a silent zero: the row records timed_out with the count that made it,
-# the report prints the caveat, and the percentages then honestly describe a
-# cluster stuck short of the target.
+# Same VM, same observers, same queries as the idle rows; only the window
+# changes. Fairness rules (why each one exists, in full): bench/README.md.
+#   * one payload: the pinned PAUSE_IMAGE; each node's own reported imageID
+#     digest proves every row ran the same bytes
+#   * one apply for the burst, after a warmup pod is Ready (pull untimed)
+#   * window starts at the LAST pod's Ready; API polled identically everywhere
+#   * latencies from node-side timestamps only
+#   * a distro that misses the deadline records timed_out with the count that
+#     made it — no flattering zeros
 # ==============================================================================
 set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"

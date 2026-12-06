@@ -66,6 +66,32 @@ ds_case 'etcd (static pod)'   'ETCD_POD
 ETCD_PROC'
 ds_case 'etcd'                'ETCD_PROC'
 ds_case 'etcd (embedded)'     'ETCD_PORT'
+# The shape the first Kairos-on-etcd leg produced: busybox pgrep found no etcd
+# process, so the classifier saw only the port and called it embedded while a real
+# standalone etcd was running. These cases pin what the fixed probe must produce —
+# the server's own --datastore-endpoint plus a separate binary — and the shape a
+# genuine --cluster-init regression must produce instead.
+ds_case 'etcd'                'SERVER_DATASTORE:https://127.0.0.1:2379
+ETCD_PROC
+ETCD_BIN:/var/lib/bench-etcd/bin/etcd
+ETCD_PORT'
+ds_case 'etcd (embedded)'     'K3S_CLUSTER_INIT
+SERVER_DATASTORE:https://127.0.0.1:2379
+ETCD_PROC
+ETCD_PORT'
+ds_case 'etcd (embedded)'     'K3S_CLUSTER_INIT
+ETCD_PORT'
+ds_case 'sqlite (kine)'       'SERVER_DATASTORE:sqlite:///var/lib/rancher/k3s/server/db/state.db
+ETCD_PORT'
+# and the probe itself must never go back to the tools that lied on Hadron
+_probe="$(datastore_probe_cmd)"
+printf '%s' "$_probe" | grep -q 'pgrep' \
+  && die "selftest: datastore_probe_cmd uses pgrep again — busybox's version silently finds nothing on Kairos, which is how an etcd node got labelled embedded"
+printf '%s' "$_probe" | grep -q 'bench-datastore-probe' \
+  || die "selftest: the probe lost its self-marker — it would classify its own argv as evidence"
+printf '%s' "$_probe" | grep -q '/proc/\[0-9\]\*' \
+  || die "selftest: the probe no longer scans /proc directly"
+unset _probe
 ds_case 'unknown'             ''
 # What the API server itself talks to outranks every artefact: a SQLite file can
 # outlive a cluster that was moved to etcd (the RKE2 default really is a standalone

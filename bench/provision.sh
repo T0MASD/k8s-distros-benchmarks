@@ -9,18 +9,15 @@
 #
 # Phases, in order:
 #   pre           build seeds / configs locally
-#   install       boot the VM and create the cluster (distro-specific path,
-#                 including the live-ISO-then-installed-disk dance for
-#                 Talos and Kairos)
+#   install       boot the VM and create the cluster (distro-specific, including
+#                 the live-ISO-then-installed-disk dance for Talos and Kairos)
 #   ready         wait for the node to report Ready
-#   datastore     probe what actually backs the API server (etcd, or SQLite
-#                 behind Kine) and record it next to the version row
-#   observe       apply the identical node-exporter DaemonSet, publish the
-#                 Prometheus scrape target, write the ready marker
+#   datastore     probe what actually backs the API server and record it
+#   observe       apply the identical node-exporter manifest, publish the scrape
+#                 target, write the ready marker
 #
-# The ready marker's timestamp is what collect.sh measures from, so the install
-# never lands inside the idle window — that separation is the whole reason this
-# script exists next to the interactive make targets.
+# collect.sh measures from the ready marker's timestamp, which is why the install
+# never lands inside the measured window.
 #
 # Tunables (environment):
 #   BENCH_SETTLE=10            minutes to let the install quiesce before T0

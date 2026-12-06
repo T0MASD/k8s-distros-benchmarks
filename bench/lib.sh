@@ -313,34 +313,23 @@ meta_get() {
 }
 
 # ---------------------------------------------------------------------------
-# ssh
-# ---------------------------------------------------------------------------
-# ---------------------------------------------------------------------------
 # datastores
 # ---------------------------------------------------------------------------
-# What a distro is *expected* to run in the current mode. The harness still probes
-# the guest and records what it actually found (record_datastore in
-# provision.sh); this is the thing the probe is compared against, so a project
-# that quietly changes its default shows up as a mismatch in the log instead of an
-# unexplained gap between two rows of the table.
-# The four cases that are not obvious were each measured on the node we measure,
-# because the documentation and the blog both got two of them wrong:
-#
-#   rke2 — a plain `rke2 server` with no config.yaml spawns its own
-#          `etcd --config-file=/var/lib/rancher/rke2/server/db/etcd/config` with a
-#          real member directory, and /var/lib/rancher/rke2/db (the Kine/SQLite
-#          location) does not exist. So RKE2's default *is* etcd, as a standalone
-#          process — which is what the Sidero post said and the RKE2 datastore docs
-#          led me to doubt. Nothing to normalise, so --datastore=etcd leaves it
-#          alone; asking for cluster-init would swap a standalone etcd for an
-#          embedded one and change the thing under test.
-#   k0s  — `k0s install controller --single` runs
-#          /var/lib/k0s/bin/kine --endpoint=sqlite://file:/var/lib/k0s/db/state.db,
-#          with no /var/lib/k0s/etcd at all. spec.storage.type's kubebuilder default
-#          says etcd, but single-node mode does not honour it, and the blog's "K0s
-#          also uses embedded etcd" is not what this command produces. So k0s is the
-#          distro that genuinely needs --datastore=etcd, via a config file.
-#   kairos — bundled k3s with no cluster-init: SQLite behind Kine.
+# What a distro is *expected* to run in the current mode — the thing the node probe
+# (record_datastore in provision.sh) is compared against, so a distro that quietly
+# changes its default surfaces as a logged mismatch rather than an unexplained gap
+# between two table rows. The four non-obvious cases were each measured on the node,
+# because the docs and the blog got two of them wrong:
+#   rke2     — a flagless `rke2 server` spawns its own etcd with a real member
+#             directory at /var/lib/rancher/rke2/server/db/etcd, and the Kine
+#             location /var/lib/rancher/rke2/db does not exist. Its default *is* a
+#             standalone etcd, so --datastore=etcd is a no-op here; cluster-init
+#             would swap in an *embedded* one and change the thing under test.
+#   k0s      — `k0s install controller --single` runs kine on
+#             sqlite://file:/var/lib/k0s/db/state.db with no /var/lib/k0s/etcd; the
+#             kubebuilder default for spec.storage.type says etcd but single-node
+#             mode ignores it. This is the distro that genuinely needs the flag.
+#   kairos   — bundled k3s without cluster-init: SQLite behind Kine.
 #   canonical — an etcd process on 2379 (k8s-dqlite was removed in 1.36).
 datastore_expect() { # distro -> short label
   local d="$1"
@@ -379,7 +368,7 @@ datastore_expect() { # distro -> short label
 # for another.
 classify_datastore() {
   local probe="$1" line
-  local sqlite=0 pod=0 proc=0 port=0 appl=0 apisrv=""
+  local sqlite=0 pod=0 proc=0 port=0 appl=0 apisrv="" srv="" cluster_init=0
   while IFS= read -r line; do
     case "$line" in
       SQLITE:*)       sqlite=1 ;;
@@ -388,8 +377,18 @@ classify_datastore() {
       ETCD_PORT)      port=1 ;;
       ETCD_APPLIANCE) appl=1 ;;
       APISERVER_DS:*) apisrv="${line#APISERVER_DS:}" ;;
+      SERVER_DATASTORE:*) srv="${line#SERVER_DATASTORE:}" ;;
+      K3S_CLUSTER_INIT) cluster_init=1 ;;
     esac
   done <<<"$probe"
+
+  # k3s and RKE2 compile the API server into their own binary, so there is no
+  # kube-apiserver process to read; the server's own flags are then the equivalent
+  # first-hand answer. --cluster-init is decisive on its own: it is the distro saying
+  # "the etcd is inside me", which outranks any etcd binary running elsewhere on the
+  # box, because the question is what the API server talks to.
+  if [ "$cluster_init" = 1 ]; then printf 'etcd (embedded)'; return; fi
+  [ -n "$apisrv" ] || apisrv="$srv"
 
   # The apiserver's own endpoint is the strongest evidence there is: it says what the
   # API server is talking to *right now*. A SQLite file can be stale left-over from a
@@ -397,7 +396,7 @@ classify_datastore() {
   # when the apiserver speaks, it answers first.
   if [ -n "$apisrv" ]; then
     case "$apisrv" in
-      *kine*) printf 'sqlite (kine)'; return ;;
+      *kine*|*sqlite*) printf 'sqlite (kine)'; return ;;
     esac
     if [ "$appl" = 1 ]; then printf 'etcd (appliance service)'
     elif [ "$pod" = 1 ]; then printf 'etcd (static pod)'
@@ -441,6 +440,15 @@ datastore_kind() {
 # is 094B, and st == 0A is LISTEN.
 datastore_probe_cmd() {
   cat <<'PROBE'
+# bench-datastore-probe — the process scan below skips any argv containing this
+# marker, so the probe never reports evidence about itself.
+#
+# No process-name helpers, and no assumption about which shell elevated us. The
+# first Kairos-on-etcd leg was labelled "etcd (embedded)" with a healthy standalone
+# etcd running, because busybox's process search silently returned nothing for the
+# etcd lookup — no process, no ETCD_PROC, and the classifier fell back to the lone
+# 2379 listener. A check that cannot run must not look like evidence of absence, so
+# the process list is read straight out of /proc with tools busybox certainly has.
 for f in /var/lib/rancher/k3s/server/db/state.db \
          /var/lib/rancher/rke2/db/db \
          /var/lib/k0s/db/state.db; do
@@ -450,20 +458,38 @@ done
 # question instead of hinting at it: k0s points kube-apiserver at
 # unix:/run/k0s/kine/kine.sock:2379 while its own CLI still prints "type: etcd" as the
 # default, so config files and kubebuilder defaults are both weaker evidence.
-for p in $(pgrep -f 'kube-apiserver' 2>/dev/null); do
-  v=$(tr '\0' '\n' < "/proc/$p/cmdline" 2>/dev/null | grep -m1 '^--etcd-servers=')
-  [ -n "$v" ] || continue
-  echo "APISERVER_DS:${v#--etcd-servers=}"
-  break
+#
+# k3s and RKE2 compile the API server into their own binary, so no process named
+# kube-apiserver exists there; for those, the server process's own flags
+# (--datastore-endpoint / --cluster-init) are the equivalent first-hand answer.
+apiserver_seen=0; etcd_seen=0; k3s_seen=0
+for d in /proc/[0-9]*; do
+  [ -r "$d/cmdline" ] || continue
+  cmd=$(tr '\0' '\n' < "$d/cmdline" 2>/dev/null) || continue
+  case "$cmd" in *bench-datastore-probe*) continue ;; esac
+  if [ "$apiserver_seen" = 0 ]; then
+    v=$(printf '%s\n' "$cmd" | grep -m1 '^--etcd-servers=' || true)
+    if [ -n "$v" ]; then echo "APISERVER_DS:${v#--etcd-servers=}"; apiserver_seen=1; fi
+  fi
+  if [ "$k3s_seen" = 0 ]; then
+    v=$(printf '%s\n' "$cmd" | grep -m1 '^--datastore-endpoint=' || true)
+    if [ -n "$v" ]; then echo "SERVER_DATASTORE:${v#--datastore-endpoint=}"; k3s_seen=1; fi
+    w=$(printf '%s\n' "$cmd" | grep -m1 '^--cluster-init$' || true)
+    if [ -n "$w" ]; then echo K3S_CLUSTER_INIT; k3s_seen=1; fi
+  fi
+  if [ "$etcd_seen" = 0 ]; then
+    a=$(printf '%s\n' "$cmd" | head -1)
+    case "$a" in
+      */etcd|etcd)
+        echo ETCD_PROC
+        # /proc/<pid>/exe is root-only; record_datastore runs this as root, and
+        # argv[0] is the fallback so the token still says something real if not.
+        echo "ETCD_BIN:$(readlink "$d/exe" 2>/dev/null || printf '%s' "$a")"
+        etcd_seen=1 ;;
+    esac
+  fi
 done
 [ -e /etc/kubernetes/manifests/etcd.yaml ] && echo ETCD_POD
-for p in $(pgrep -x etcd 2>/dev/null); do
-  echo ETCD_PROC
-  # No sudo needed: vm_run already elevates (sudo on Ubuntu, a root-capable shell
-  # elsewhere), and /proc/<pid>/exe is only readable by root.
-  echo "ETCD_BIN:$(readlink /proc/$p/exe 2>/dev/null || echo unknown)"
-  break
-done
 awk 'NR > 1 && $4 == "0A" && $2 ~ /:094B$/ {found = 1}
      END {if (found) print "ETCD_PORT"}' /proc/net/tcp /proc/net/tcp6 2>/dev/null
 true
@@ -473,17 +499,15 @@ PROBE
 # ---------------------------------------------------------------------------
 # variants — the second axis a row is keyed on
 # ---------------------------------------------------------------------------
-# A row describes one configuration, and the datastore is only one axis of that. For
-# Talos the version and the local dashboard move the numbers too: a Talos beta is a
-# different system, and the dashboard is a running process that costs memory and CPU.
-# Averaging those with the default row would be the same mistake as averaging SQLite
-# with etcd, so provisioning writes a short variant label into the row and report.py
-# puts it in the key. "default" is what versions.conf plus distro defaults produce, so
-# the published tables are unchanged by this mechanism.
-#
-# Keep the derivation in the distro's own script (variant_suffix) and derive it from
-# what the run actually did: a label that says what was *requested* can disagree with
-# the node, which is how the datastore comments ended up wrong in the first place.
+# The datastore is only one axis: a Talos beta is a different system, and the local
+# dashboard is a running process that costs memory and CPU. Averaging those with the
+# default row is the same mistake as averaging SQLite with etcd, so provisioning
+# writes a variant label into the row and report.py puts it in the key. "default" is
+# versions.conf plus distro defaults, so published tables are unaffected.
+# Derive the label in the distro's own script (variant_suffix, collected by
+# lib.sh:variant_parts) from what the run
+# actually did — a label describing what was *requested* can disagree with the node,
+# which is how the datastore comments ended up wrong in the first place.
 VARIANT_DEFAULT=default
 
 # variant_suffix <distro> — a distro script may define this to emit one label part per

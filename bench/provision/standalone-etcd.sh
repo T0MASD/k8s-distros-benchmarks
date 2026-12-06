@@ -1,35 +1,24 @@
 # shellcheck shell=bash
 # standalone-etcd.sh — etcd as its own process, for legs whose distro does not
-# bring one. The k3s and Kairos legs use this instead of k3s's embedded etcd
-# (--cluster-init).
+# bring one (the k3s and Kairos legs, instead of k3s's embedded --cluster-init).
+# Embedded puts the etcd threads inside the k3s process, so its memory, its disk
+# I/O and "what does this node run" stop being comparable with every row where
+# etcd stands alone. Owner's ruling (2026-12-05): etcd is its own process on every
+# row — kubeadm (static pod), Talos (appliance), RKE2/k0s (distro-managed), and
+# this is the k3s-shaped version of the same thing.
 #
-# The blog accepts "control plane and etcd—or embedded etcd—on each node", but
-# embedded means the etcd threads live inside the k3s process: where its memory
-# goes, what its disk I/O accounts to, and "what does this node actually run"
-# all stop being comparable with every row that runs etcd separately, and the
-# k3s row ends up crediting k3s for threads the other rows attribute to etcd.
-# Owner's ruling (2026-12-05): every row here runs etcd as its own process —
-# kubeadm (static pod), Talos (appliance service) and RKE2/k0s (distro-managed)
-# already did, and this is the k3s-shaped version of the same thing.
-#
-# It is not a wild card: the binary version is pinned in the lock (ETCD_VERSION,
-# pinned for the same reason the observers are — a datastore that moves between
-# legs changes what is measured), the tarball is checked against ETCD_SHA256,
-# and the row carries the proof rather than a claim: the probe sees a second
-# binary (ETCD_PROC/ETCD_BIN) so the datastore label reads plain "etcd", while
-# an embedded one shows as a lone 2379 listener and reads "etcd (embedded)" —
-# and --require-datastore then refuses to publish the table. If k3s comes up on
-# embedded or SQLite anyway, the legs' own guards die rather than collecting.
+# Pinned like the observers (ETCD_VERSION + ETCD_SHA256 in the lock: a datastore
+# that moves between legs changes what is measured), and the row carries proof,
+# not a claim: the probe sees the second binary (ETCD_PROC/ETCD_BIN) so the label
+# reads plain "etcd"; a lone 2379 listener reads "etcd (embedded)"; and
+# --require-datastore then refuses the table. The legs' SQLite guards die before
+# collecting if k3s came up on anything else.
 #
 # One directory, one unit, loopback only, TLS on both sides like kubeadm's —
 # plaintext would make this the one row not paying for crypto its table-mates pay:
-#   /var/lib/bench-etcd/bin/{etcd,etcdctl}      from the locked tarball
-#   /var/lib/bench-etcd/data                    single member, "bench"
-#   /var/lib/bench-etcd/tls/                    host-generated CA, server, client
-#   /etc/systemd/system/bench-etcd.service
-# Guests never fetch anything for this: the host downloads and checksums the
-# tarball and generates the certs, because this harness's distro legs include a
-# minimal OS (Hadron) that ships no openssl to generate them with.
+#   /var/lib/bench-etcd/{bin,data,tls}   +   /etc/systemd/system/bench-etcd.service
+# The host downloads and checksums the tarball and generates the certs: Hadron
+# ships no openssl to generate them with.
 
 ETCD_DIR=/var/lib/bench-etcd
 

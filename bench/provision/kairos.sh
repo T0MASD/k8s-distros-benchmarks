@@ -1,38 +1,27 @@
 # shellcheck shell=bash
 # Kairos — a meta-distribution: an immutable base OS plus a bundled Kubernetes, both
 # baked into the ISO upstream ships (…-standard-amd64-generic-vX-k3sv1.37.y+k3s1.iso),
-# so the Kubernetes version is fixed by which ISO we fetched, not by us; it is recorded
+# so the Kubernetes version is fixed by which ISO we fetched, not by us; it is read
 # from the asset name and then checked against the node.
 #
-# The base OS is Hadron, and that is worth stating because it changed recently enough
-# to matter when comparing against anyone's numbers: Hadron is the Kairos team's own
-# from-scratch distribution (musl + systemd, vanilla kernel, no package manager), not a
-# repackaged Ubuntu or Alpine, and since v4.4.0 every standard amd64 ISO in the release
-# is a Hadron one — there is no other base to choose. The Sidero post measured Kairos in
-# July 2025, when a release shipped ~90 ISOs across Alpine/Ubuntu/Debian/etc with k3s
-# 1.30-1.32, so its Kairos row and this one are not the same operating system.
+# The base is Hadron — the Kairos team's own musl+systemd distribution, and since
+# v4.4.0 the only one on the standard amd64 ISOs. The Sidero post measured Kairos in
+# July 2025, when releases shipped Alpine/Ubuntu/Debian bases with k3s 1.30-1.32:
+# that row and this one are not the same operating system.
 #
-# Boot flow: live ISO → explicit install to disk → reboot into the installed
-# system. Measuring the live ISO would be flat wrong — it runs from a RAM overlay,
-# which skews the memory and disk rows and leaves k3s writing to tmpfs.
+# Boot flow: live ISO → kairos-agent manual-install to disk → reboot into the
+# installed system. Measuring the live ISO would be wrong: it runs from a RAM
+# overlay, skewing memory and disk and leaving k3s writing to tmpfs.
 #
-# Two things this leg learned the hard way, on Kairos v4.8 ("hadron"):
-#
-#   * An `install:` stanza in the cidata cloud-config does not auto-install
-#     anything. The ISO boots `kairos-interactive.service` instead and simply waits
-#     for a human. What installs is `kairos-agent manual-install <config.yaml>`,
-#     driven by us, over SSH.
-#   * That config needs the user in Kairos' own schema — `groups: [admin]`, not
-#     `group:` and not cloud-init's `sudo: ALL=(ALL) NOPASSWD:ALL`. The installer
-#     aborts with "no users found in any stage that are part of the 'admin' group"
-#     otherwise, which reads like a partitioning error but is about the user block.
-#
-# k3s's kubeconfig on the installed system is 0600 root-owned (the agent warns
-# "Unable to read /etc/rancher/k3s/k3s.yaml" and kubectl then tries
-# localhost:8080), so every k3s call on Kairos goes through sudo. Verified with
-# sudo, the node is Ready; without it the leg waits for a Ready that it cannot see.
-# In etcd mode the bundled k3s runs against the harness's own standalone etcd,
-# not --cluster-init: bench/provision/standalone-etcd.sh explains the ruling.
+# Learned on v4.8, the hard way:
+#   * an `install:` stanza in cloud-config does not install anything — the ISO boots
+#     kairos-interactive.service and waits for a human; manual-install is the way
+#   * the install config needs the user in Kairos' own schema (`groups: [admin]`),
+#     or it aborts with "no users found … part of the 'admin' group"
+#   * /etc/rancher/k3s/k3s.yaml is 0600 root, so every k3s call here goes through
+#     sudo — without it the leg waits for a Ready it cannot see
+# In etcd mode the bundled k3s joins the harness's own standalone etcd rather than
+# --cluster-init: bench/provision/standalone-etcd.sh.
 . "$BENCH_DIR/provision/standalone-etcd.sh"
 
 guest_kubectl() {
