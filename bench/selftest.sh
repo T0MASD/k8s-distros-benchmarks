@@ -123,22 +123,26 @@ log "selftest: distro+datastore row keying and the --require-datastore gate both
 ds_case 'etcd (appliance service)' 'ETCD_APPLIANCE
 ETCD_MEMBER_DIR:/var/lib/etcd/member/snap'
 vdir="$(mktemp -d)"
-mk_v_row() { # distro variant filename [dashboard]
-  jq -n --arg d "$1" --arg v "$2" --arg dash "${4:-off}" \
+mk_v_row() { # distro variant filename [dashboard] [probed version] [requested version]
+  # Keys mirror what collect.sh actually writes (vm.talos.{dashboard,version,
+  # version_requested,extra_kernel_args}), not what feels natural to name here — a
+  # fixture invented from intuition proves the report agrees with itself, not that it
+  # agrees with the harness.
+  jq -n --arg d "$1" --arg v "$2" --arg dash "${4:-off}" --arg ver "${5:-v1.14.7}" --arg req "${6:-v1.14.7}" \
     '{distro:$d, run_id:"fixture", variant:$v, provenance:{overrides:[]},
       metrics:{mem_bytes:1000, cpu_percent:1, disk_io_bytes:1, net_bytes:1,
                disk_used_bytes:1, disk_size_bytes:1},
       datastore:{label:"etcd (appliance service)", mode:"default", mismatch:false, probed:true},
       continuity:{up_coverage:1, samples:10, rebooted:false},
       vm:{os:"talos", cpus:2, memory_mb:4096,
-          talos:{dashboard:$dash, version_used:"v1.14.7",
+          talos:{dashboard:$dash, version:$ver, version_requested:$req,
                  extra_kernel_args:(if $dash == "on" then "console=ttyS0" else "console=ttyS0,talos.dashboard.disabled=1" end)}},
       window:{minutes:60}, versions:{kubernetes:"v1.37.3"}}' > "$vdir/$3.json"
 }
 mk_v_row talos default          talos-a
 mk_v_row talos default          talos-b
 mk_v_row talos dashboard-on     talos-dash on
-mk_v_row talos talos-v1.15.0-beta.0 talos-beta
+mk_v_row talos talos-v1.15.0-beta.0 talos-beta off v1.15.0-beta.0 v1.15.0-beta.0
 [ "$("$BENCH_DIR/report.py" --results "$vdir" --format json | jq 'length')" = "3" ] \
   || die "selftest: talos default/dashboard-on/beta must be three rows, report.py merged them"
 [ "$("$BENCH_DIR/report.py" --results "$vdir" --format json | jq '[.[] | select(.distro=="talos" and .variant=="default")][0].runs')" = "2" ] \
@@ -149,8 +153,11 @@ mk_v_row talos talos-v1.15.0-beta.0 talos-beta
   || die "selftest: a variant row must be visibly a variant in the table, not plain 'talos'"
 # The footnote states the deviation from the node's own record, not from the label.
 "$BENCH_DIR/report.py" --results "$vdir" --format markdown \
-  | grep -q 'talos·dashboard-on (dashboard on (kernel args: console=ttyS0)' \
+  | grep -q 'talos·dashboard-on (dashboard on, kernel args: console=ttyS0' \
   || die "selftest: the variant footnote must say dashboard on and quote the kernel args"
+"$BENCH_DIR/report.py" --results "$vdir" --format markdown \
+  | grep -q 'talos·talos-v1.15.0-beta.0 (.*talos v1.15.0-beta.0' \
+  || die "selftest: the beta footnote must name the Talos build the node reported"
 "$BENCH_DIR/report.py" --results "$vdir" --format markdown | grep -q 'publish the pinned comparison alone' \
   || die "selftest: variant rows need a footnote saying how to publish the pinned run alone"
 # A row written before variants existed has no field and is the default configuration.

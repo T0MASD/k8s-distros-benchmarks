@@ -260,8 +260,8 @@ jq -n \
        kubernetes: ($meta[0].running_kubelet // null),
        installer: ($meta[0].installer_version // null),
        target_minor: ($meta[0].target_k8s_minor // null),
-       # The base OS as the node reports it, not as the image's filename claims. Only
-       # Kairos records it today; it is what lets a reader see that this "Kairos" row is
+       # The base OS as the node reports it, not as the image filename claims. Only
+       # Kairos records it today; it is what lets a reader see that this Kairos row is
        # Hadron and the one in the Sidero post was not.
        os_release: ($meta[0].os_release_pretty // null),
        os_id: ($meta[0].os_release_id // null),
