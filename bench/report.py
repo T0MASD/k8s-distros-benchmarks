@@ -194,6 +194,26 @@ def load(results_dir: str, run_id: str | None, want: list[str] | None,
     return by_key
 
 
+def _cni_status(runs: list[dict]) -> str:
+    """Can this node run an ordinary pod? Two kinds of evidence, strongest first: a
+    load window that scheduled its whole burst *is* the demonstration, and it outranks
+    the canary — whose first version asked kubectl a question it could not answer and
+    returned "failed" on nodes that went on to schedule 49 pods in 5s. Only a row with
+    no yes from either source is called out."""
+    def scheduled(r: dict) -> bool:
+        ld = r.get("load") or {}
+        return bool(ld.get("pods")) and ld.get("pods_ready") == ld.get("pods") and not ld.get("timed_out")
+
+    if any(scheduled(r) for r in runs):
+        return "ready"
+    canary = [(r.get("cni") or "") for r in runs]
+    if "failed" in canary:
+        return "failed"
+    if canary and all(c == "ready" for c in canary):
+        return "ready"
+    return "unknown"
+
+
 def aggregate(runs: list[dict]) -> dict:
     """Average each metric over the runs of one distro+datastore, keep n and spread."""
     out: dict[str, dict] = {}
@@ -208,6 +228,19 @@ def aggregate(runs: list[dict]) -> dict:
             "n": len(vals),
             "spread": (max(vals) - min(vals)) if len(vals) > 1 else None,
         }
+    # The load columns live in each row's load block, not its metrics block. Fill their
+    # means from there, averaged across runs like everything else, so --format json and
+    # the completeness check do not call a value missing that the node reported and the
+    # table already prints.
+    for key, vals in (
+        ("apply_to_last_ready_seconds", [(r.get("load") or {}).get("apply_to_last_ready_seconds") for r in runs]),
+        ("p95_pod_ready_seconds", [((r.get("load") or {}).get("pod_ready_seconds") or {}).get("p95") for r in runs]),
+        ("pods", [(r.get("load") or {}).get("pods") for r in runs]),
+    ):
+        nums = [float(v) for v in vals if isinstance(v, (int, float))]
+        out[key] = ({"mean": statistics.fmean(nums), "n": len(nums),
+                     "spread": (max(nums) - min(nums)) if len(nums) > 1 else None}
+                    if nums else {"mean": None, "n": 0, "spread": None})
     versions = runs[0].get("versions", {}) or {}
     # continuity is per run: the worst coverage of any run, and whether any of
     # them caught a reboot. Both decide whether a row is usable at all.
@@ -243,11 +276,12 @@ def aggregate(runs: list[dict]) -> dict:
         "base_image": versions.get("base_image"),
         "etcd_version": versions.get("etcd"),
         "kernel": runs[0].get("kernel") or "—",
-        # the CNI canary, worst answer across the runs of this row: one run that
-        # could not schedule a pod makes the whole row say so
-        "cni": ("failed" if any((r.get("cni") or "") == "failed" for r in runs)
-                else ("ready" if all((r.get("cni") or "") == "ready" for r in runs)
-                      else "unknown")),
+        # Did this node ever run an ordinary pod? Two sources, strongest first: a load
+        # window that scheduled its whole burst IS the demonstration, and it outranks
+        # the canary — whose first version asked kubectl a question it could not answer
+        # and reported "failed" on nodes that then scheduled 49 pods without trouble.
+        # Only when neither says yes is the row called out.
+        "cni": _cni_status(runs),
         # the load block, for the load table's extra columns and footnotes
         "load": (runs[0].get("load") or {}),
         "cpus": (runs[0].get("vm") or {}).get("cpus"),
@@ -310,7 +344,8 @@ def footer_notes(rows: dict[str, dict], baseline: str, base: dict | None,
 
     shape = next(iter(rows.values()), {})
     if shape.get("cpus") and shape.get("memory_mb"):
-        lines.append(f"every VM: {shape['cpus']} vCPU / {shape['memory_mb']} MB RAM, {shape.get('window_min')}m idle window")
+        lines.append(f"every VM: {shape['cpus']} vCPU / {shape['memory_mb']} MB RAM, "
+                     f"{shape.get('window_min')}m {'load' if LOAD_MODE else 'idle'} window")
 
     # The datastore line is the one that decides whether this table is the blog's
     # comparison or something looser, so it is stated even when it is tidy.
@@ -385,10 +420,17 @@ def footer_notes(rows: dict[str, dict], baseline: str, base: dict | None,
         if images:
             lines.append("load image: " + ", ".join(images))
         if digests:
-            same = len(digests) == 1
+            # Compare the content, not the spelling of where it came from: k0s mirrors
+            # pause through its own registry, so its node reports the same sha256 under
+            # a different prefix (docker.io/rancher/mirrored-pause vs registry.k8s.io/pause).
+            # That is one payload; only a differing sha256 means the rows ran different bytes.
+            ids = sorted({d.rsplit("@", 1)[-1] for d in digests})
+            same = len(ids) == 1
             lines.append("image digests reported by the nodes: " + ", ".join(digests)
                          + (" — every row ran the same bytes" if same
-                            else " — NOT identical across rows: the digests above differ; this is not one comparison"))
+                            else " — NOT identical across rows: the digests above differ; this is not one comparison")
+                         + ("" if same or len(ids) == len(digests)
+                            else " (same sha256, different registry mirror — still one payload)"))
         late = sorted({row_label(r) for r in rows.values() if (r.get("load") or {}).get("timed_out")})
         if late:
             lines.append("never fully scheduled — these rows' percentages describe a cluster stuck short of its "

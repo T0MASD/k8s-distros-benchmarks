@@ -526,7 +526,13 @@ EOF
   run_kubectl "$d" "apply -f /tmp/bench-cni-canary.yaml" >/dev/null 2>&1 \
     || { warn "$d: the CNI canary would not apply"; record_meta "$d" '{"cni_canary":"not-applied"}'; return 0; }
   while [ "$waited" -lt "${BENCH_CNI_CANARY_TIMEOUT:-180}" ]; do
-    if [ "$(run_kubectl "$d" 'get pod bench-cni-canary -o jsonpath={.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null)" = "True" ]; then
+    # -o json + jq, not kubectl's jsonpath filter: '[?(@.type=="Ready")]' comes back
+    # empty through the ssh wrapper (the quotes do not survive to kubectl's parser the
+    # way they look in the shell), which made every canary report "failed" on clusters
+    # where the load phase then scheduled all 49 pods without trouble. Ask the same way
+    # load.sh asks, and let jq decide.
+    if run_kubectl "$d" 'get pod bench-cni-canary -o json' 2>/dev/null \
+         | jq -e '.status.conditions[]? | select(.type=="Ready" and .status=="True")' >/dev/null 2>&1; then
       rc=0; break
     fi
     sleep 10; waited=$((waited + 10))

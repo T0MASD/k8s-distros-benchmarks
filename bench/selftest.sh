@@ -267,6 +267,16 @@ printf '%s' "$md" | grep -q 'never fully scheduled' \
   || die "selftest: the load table must announce which rows never scheduled fully"
 printf '%s' "$md" | grep -q 'the same bytes' \
   || die "selftest: identical pause digests across rows must be stated, not assumed"
+# A mirror prefix is not a different payload: k0s reports the same sha256 through
+# docker.io/rancher/mirrored-pause, and calling that "not one comparison" would bury a
+# valid table under a false alarm.
+jq '.load.image_digests = ["docker.io/rancher/mirrored-pause@sha256:aaa"]' "$ldir/tl.json" > "$ldir/tl.json.new" && mv "$ldir/tl.json.new" "$ldir/tl.json"
+md="$("$BENCH_DIR/report.py" --results "$ldir" --load --format markdown)"
+printf '%s' "$md" | grep -q 'every row ran the same bytes' \
+  || die "selftest: the same sha256 under a different registry mirror is still one payload"
+printf '%s' "$md" | grep -q 'not one comparison' \
+  && die "selftest: a mirrored image reference must not void the comparison"
+
 jq '.load.image_digests = ["sha256:bbb"]' "$ldir/tl.json" > "$ldir/tl.json.new" && mv "$ldir/tl.json.new" "$ldir/tl.json"
 "$BENCH_DIR/report.py" --results "$ldir" --load --format markdown \
   | grep -q 'NOT identical across rows' \
