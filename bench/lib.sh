@@ -496,6 +496,56 @@ true
 PROBE
 }
 
+# cni_canary — the node reports Ready before the CNI can give a pod a sandbox, and
+# node-exporter cannot detect that: it runs with hostNetwork and needs no sandbox at
+# all. That is how the kubeadm baseline was measured for weeks with a CrashLooping
+# flannel (br_netfilter never loaded) behind a green table. So before the ready
+# marker, schedule one ordinary pod and ask whether it became Ready. The answer goes
+# into the row; a cluster that cannot run a pod is not running Kubernetes, it is
+# running a control plane.
+cni_canary() { # distro
+  local d="$1" image ns=pod yaml rc=1 waited=0
+  image="$(lock_get PAUSE_IMAGE)"
+  [ -n "$image" ] || { warn "$d: PAUSE_IMAGE unresolved — cannot run the CNI canary"; return 0; }
+  yaml="$(state_dir "$d")/cni-canary.yaml"
+  cat > "$yaml" <<EOF
+apiVersion: v1
+kind: Pod
+metadata:
+  name: bench-cni-canary
+  namespace: default
+spec:
+  tolerations:
+    - {key: node-role.kubernetes.io/control-plane, operator: Exists, effect: NoSchedule}
+    - {key: node-role.kubernetes.io/master, operator: Exists, effect: NoSchedule}
+  containers:
+    - {name: pause, image: $image, imagePullPolicy: IfNotPresent}
+EOF
+  vm_scp "$d" "$yaml" /tmp/bench-cni-canary.yaml >/dev/null 2>&1 \
+    || { warn "$d: could not copy the CNI canary"; return 0; }
+  run_kubectl "$d" "apply -f /tmp/bench-cni-canary.yaml" >/dev/null 2>&1 \
+    || { warn "$d: the CNI canary would not apply"; record_meta "$d" '{"cni_canary":"not-applied"}'; return 0; }
+  while [ "$waited" -lt "${BENCH_CNI_CANARY_TIMEOUT:-180}" ]; do
+    if [ "$(run_kubectl "$d" 'get pod bench-cni-canary -o jsonpath={.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null)" = "True" ]; then
+      rc=0; break
+    fi
+    sleep 10; waited=$((waited + 10))
+  done
+  if [ "$rc" = 0 ]; then
+    log "$d: CNI canary Ready after $(dur "$waited") — this cluster can schedule a pod"
+    record_meta "$d" '{"cni_canary":"ready"}'
+  else
+    # reported, not swallowed: which is the one distro whose pods never start is a finding
+    printf '%s\n' "$(run_kubectl "$d" 'get pod bench-cni-canary -o json 2>&1' | jq -c '{phase:.status.phase, cond:[.status.conditions[]?|{t:.type,s:.status}], cs:[.status.containerStatuses[]?|{ready,waiting:(.state.waiting//null)}]}' 2>/dev/null || true)" | sed 's/^/  /'
+    run_kubectl "$d" 'get events -A --sort-by=.lastTimestamp 2>&1 | tail -4' 2>&1 | sed 's/^/  /' || true
+    warn "$d: CNI canary never became Ready in $(dur "${BENCH_CNI_CANARY_TIMEOUT:-180}") — the idle numbers describe a cluster that cannot run a pod"
+    record_meta "$d" '{"cni_canary":"failed"}'
+  fi
+  # gone before the window opens: the measured minute must not contain the canary
+  run_kubectl "$d" "delete pod bench-cni-canary --ignore-not-found --wait=false" >/dev/null 2>&1 || true
+  return 0
+}
+
 # ---------------------------------------------------------------------------
 # variants — the second axis a row is keyed on
 # ---------------------------------------------------------------------------

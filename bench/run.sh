@@ -255,7 +255,15 @@ fi
 
 log "suite finished in $(dur "$((SECONDS - started))")"
 echo
-"$BENCH_DIR/report.py" --results "$RESULTS_DIR" --run-id "$RUN_ID" --baseline kubeadm
+# Print the table this suite actually produced. A --load-only run has no idle rows,
+# and asking for the idle table there printed "no results" and exited 1 — which read
+# as the legs having failed when they had not. Leg failures are tracked in ${failed[*]},
+# so the report's own exit status is not what should decide the suite's.
+if [ "$LOAD" = 1 ] && [ "$IDLE_MINUTES" -le 0 ]; then
+  "$BENCH_DIR/report.py" --results "$RESULTS_DIR" --run-id "$RUN_ID" --baseline kubeadm --load || true
+else
+  "$BENCH_DIR/report.py" --results "$RESULTS_DIR" --run-id "$RUN_ID" --baseline kubeadm || true
+fi
 echo
 
 if [ "${#failed[@]}" -gt 0 ]; then

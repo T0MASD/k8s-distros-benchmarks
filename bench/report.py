@@ -243,6 +243,11 @@ def aggregate(runs: list[dict]) -> dict:
         "base_image": versions.get("base_image"),
         "etcd_version": versions.get("etcd"),
         "kernel": runs[0].get("kernel") or "—",
+        # the CNI canary, worst answer across the runs of this row: one run that
+        # could not schedule a pod makes the whole row say so
+        "cni": ("failed" if any((r.get("cni") or "") == "failed" for r in runs)
+                else ("ready" if all((r.get("cni") or "") == "ready" for r in runs)
+                      else "unknown")),
         # the load block, for the load table's extra columns and footnotes
         "load": (runs[0].get("load") or {}),
         "cpus": (runs[0].get("vm") or {}).get("cpus"),
@@ -388,6 +393,12 @@ def footer_notes(rows: dict[str, dict], baseline: str, base: dict | None,
         if late:
             lines.append("never fully scheduled — these rows' percentages describe a cluster stuck short of its "
                          "target, and their latencies are floors, not ceilings: " + ", ".join(late))
+
+    broken = sorted({row_label(r) for r in rows.values() if (r.get("cni") or "") == "failed"})
+    if broken:
+        lines.append("CNI canary FAILED — a plain (non-hostNetwork) pod never reached Ready on these nodes, so these "
+                     "numbers describe a control plane that cannot schedule work, not a working cluster: "
+                     + ", ".join(broken))
 
     proms = sorted({str((r.get("observers") or {}).get("prometheus_as_run") or "—") for r in rows.values()})
     nes = sorted({str((r.get("observers") or {}).get("node_exporter_as_run") or "—") for r in rows.values()})

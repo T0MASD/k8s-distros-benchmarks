@@ -275,6 +275,29 @@ jq '.load.image_digests = ["sha256:bbb"]' "$ldir/tl.json" > "$ldir/tl.json.new" 
 "$BENCH_DIR/report.py" --results "$ldir" --load --run-id fixture --format json | jq -e 'length == 2' >/dev/null \
   || die "selftest: --run-id and --load must compose"
 rm -rf "$ldir"
+# the CNI canary must be able to shame a row: a node that never scheduled an ordinary
+# pod produced the kubeadm rows for weeks, all of them green, because the exporter is
+# host-networked and the node says Ready regardless.
+cdir="$(mktemp -d)"
+for x in ok broken; do
+  jq -n --arg d "$x" '{distro:$d, run_id:"fixture", phase:"idle", variant:"default",
+      metrics:{mem_bytes:1000, cpu_percent:1, disk_io_bytes:1, net_bytes:1,
+               disk_used_bytes:1, disk_size_bytes:1, load1_avg:0.5},
+      datastore:{label:"etcd", mode:"default", mismatch:false, probed:true},
+      continuity:{up_coverage:1, samples:10, rebooted:false},
+      cni:(if $d == "broken" then "failed" else "ready" end),
+      vm:{os:"ubuntu", cpus:2, memory_mb:4096}, window:{minutes:10},
+      versions:{kubernetes:"v1.37.3"},
+      observers:{prometheus_as_run:"p", node_exporter_as_run:"n"}}' > "$cdir/$x.json"
+done
+"$BENCH_DIR/report.py" --results "$cdir" --format markdown | grep -q 'CNI canary FAILED' \
+  || die "selftest: a row whose CNI canary failed must say so in the table"
+jq '.cni = "ready"' "$cdir/broken.json" > "$cdir/broken.json.new" && mv "$cdir/broken.json.new" "$cdir/broken.json"
+"$BENCH_DIR/report.py" --results "$cdir" --format markdown | grep -q 'CNI canary FAILED' \
+  && die "selftest: the CNI caveat must disappear once every row scheduled a pod"
+rm -rf "$cdir"
+log "selftest: a cluster that cannot schedule a pod is called out by name"
+
 log "selftest: load rows stay out of idle tables, latencies render from the block, digest splits are refused"
 
 log "selftest: variant row keying, --variant default and the legacy-row default all behave"

@@ -238,6 +238,10 @@ jq -n \
                   and $m[0].boot_time_min != $m[0].boot_time_max),
        uptime_seconds: ($end_epoch - $m[0].boot_time_min)
      },
+     # Did an ordinary pod (not hostNetwork) ever reach Ready on this node? A node
+     # reports Ready before the CNI works, and node-exporter cannot tell because it
+     # needs no sandbox at all. Recorded by the provision.sh canary; printed here.
+     cni: ($meta[0].cni_canary // "unknown"),
      vm: {memory_mb: $meta[0].memory_mb, cpus: $meta[0].cpus, boot: $meta[0].boot}
          # What the Talos node actually ran, only for the row that is Talos: the
          # dashboard state we read back from its own kernel command line, and the

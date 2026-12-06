@@ -239,6 +239,7 @@ phase_ready_check || die "$DISTRO: never reached Ready"
 record_datastore "$DISTRO"
 record_variant "$DISTRO"
 apply_node_exporter "$DISTRO"
+cni_canary "$DISTRO"   # before the marker: the window must not contain the canary
 publish_target "$DISTRO"
 mark_ready "$DISTRO"
 log "$DISTRO: provisioned in $(dur "${SECONDS:-0}")"
