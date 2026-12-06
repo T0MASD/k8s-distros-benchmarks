@@ -279,8 +279,26 @@ YAML
     esac
   fi
 
-  vm_run "$d" "systemctl is-active --quiet $unit || sudo systemctl enable --now $unit" \
-    || die "$d: bundled $unit is not running on the installed system"
+  # Start whatever the image bundled — but on k0s's own terms, not the image's.
+  # Measured: the preset k0scontroller.service is a plain `k0s controller` with no
+  # --enable-worker (the image keeps the worker in a separate k0sworker.service),
+  # so enabling it alone leaves the node with no kubelet and no registration —
+  # seven minutes of waiting for a Ready that could never arrive. `k0s install
+  # controller --single`, the flow the plain k0s leg proves on Ubuntu, rewrites
+  # the unit as controller+worker; the /etc/k0s/k0s.yaml the etcd branch wrote
+  # above is read at this moment, which is exactly when the datastore is decided.
+  case "$unit" in
+    k3s.service)
+      vm_run "$d" "systemctl is-active --quiet k3s || sudo systemctl enable --now k3s" \
+        || die "$d: bundled k3s is not running on the installed system"
+      ;;
+    k0scontroller.service|k0sservice.service)
+      vm_run "$d" "set -e
+        sudo k0s install controller --single
+        systemctl is-active --quiet k0scontroller || sudo systemctl restart k0scontroller
+      " || die "$d: 'k0s install controller --single' failed — bench/vm.sh logs $d has the k0s side"
+      ;;
+  esac
 }
 
 phase_ready_check() {
