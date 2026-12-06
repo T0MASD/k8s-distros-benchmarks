@@ -31,6 +31,10 @@
 # "Unable to read /etc/rancher/k3s/k3s.yaml" and kubectl then tries
 # localhost:8080), so every k3s call on Kairos goes through sudo. Verified with
 # sudo, the node is Ready; without it the leg waits for a Ready that it cannot see.
+# In etcd mode the bundled k3s runs against the harness's own standalone etcd,
+# not --cluster-init: bench/provision/standalone-etcd.sh explains the ruling.
+. "$BENCH_DIR/provision/standalone-etcd.sh"
+
 guest_kubectl() {
   # Which CLI to drive the node with depends on what the image bundled, and that is
   # taken from what the installed system actually runs (recorded by phase_install), not
@@ -231,11 +235,22 @@ phase_install() {
     # the installed system until we enable it (checked: inactive).
     case "$unit" in
       k3s.service)
-        local k3cfg; k3cfg="$(state_dir "$d")/k3s-cluster-init.yaml"
-        printf 'cluster-init: true\n' > "$k3cfg"
-        vm_scp "$d" "$k3cfg" /tmp/k3s-cluster-init.yaml
+        # The same standalone etcd the k3s leg uses — never --cluster-init, which
+        # would hide etcd inside the bundled k3s process (see standalone-etcd.sh).
+        # Safe ordering: the bundled unit is still inactive here, so etcd is up
+        # and healthy before anything could write a database.
+        etcd_standalone_install "$d"
+        local k3cfg; k3cfg="$(state_dir "$d")/k3s-etcd.yaml"
+        cat > "$k3cfg" <<YAML
+datastore-endpoint: https://127.0.0.1:2379
+datastore-cafile: $ETCD_DIR/tls/ca.crt
+datastore-certfile: $ETCD_DIR/tls/client.crt
+datastore-keyfile: $ETCD_DIR/tls/client.key
+YAML
+        vm_scp "$d" "$k3cfg" /tmp/k3s-etcd.yaml \
+          || die "$d: could not copy the k3s datastore config in"
         vm_run "$d" "sudo install -d /etc/rancher/k3s \
-          && sudo install -m 0644 /tmp/k3s-cluster-init.yaml /etc/rancher/k3s/config.yaml" \
+          && sudo install -m 0644 /tmp/k3s-etcd.yaml /etc/rancher/k3s/config.yaml" \
           || die "$d: could not install /etc/rancher/k3s/config.yaml"
         if vm_run "$d" "sudo test -e /var/lib/rancher/k3s/server/db/state.db" 2>/dev/null; then
           die "$d: k3s already has a SQLite database — a cluster created on SQLite cannot move to etcd; bench/vm.sh reset $d and re-run"
@@ -270,6 +285,13 @@ YAML
 
 phase_ready_check() {
   wait_node_ready kairos || return 1
+  # The same double gate the k3s leg runs: if the datastore config was ignored,
+  # the bundled cluster made SQLite anyway and this row is not what the table
+  # claims. The probe would catch it at label time; dying here saves the idle window.
+  if [ "$DATASTORE" = etcd ] \
+     && [ "$(meta_get kairos kairos_service || true)" = "k3s.service" ]; then
+    etcd_standalone_gate kairos /var/lib/rancher/k3s/server/db/state.db
+  fi
   # the version baked into the ISO, normalised to a v-prefixed string so the
   # report's parity check against K8S_MINOR works the same as for the others
   local bundled

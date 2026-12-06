@@ -13,7 +13,7 @@ Seven distros, one pinned Kubernetes version:
 |---|---|---|
 | `kubeadm` | `kubeadm init` + Flannel (its documented CNI) | Ubuntu 24.04 |
 | `talos` | metal ISO from an Image Factory schematic, `talosctl apply-config`, `bootstrap` | Talos (dashboard disabled — the one deviation Sidero also make) |
-| `k3s` | official script, `--cluster-init` | Ubuntu 24.04 |
+| `k3s` | official script, pointed at the harness's own standalone etcd on the node (`bench-etcd.service`, pinned `ETCD_VERSION`) | Ubuntu 24.04 |
 | `k0s` | official script | Ubuntu 24.04 |
 | `rke2` | official script | Ubuntu 24.04 |
 | `canonical` | `snap install kubelet --channel=…` | Ubuntu 24.04 |
@@ -80,8 +80,15 @@ SQLite builds were not tested. Installing each distro the easy way does not alwa
 obey that: `k0s install controller --single` runs its API server on SQLite behind
 Kine, and so does the k3s Kairos bundles. RKE2 does obey it — a flagless
 `rke2 server` starts its own standalone etcd, which is what the blog says and not
-what the RKE2 datastore docs led this harness to claim first. So the harness can
-answer both questions instead of picking one and letting you guess which you got:
+what the RKE2 datastore docs led this harness to claim first. And the harness
+declines one permission the blog grants: **no row runs embedded etcd.** The k3s
+legs (both tables) and the Kairos etcd leg run a version-pinned etcd binary as
+its own `bench-etcd.service` and connect k3s to it over loopback TLS — embedded
+etcd hides the datastore inside the k3s process, which breaks memory, disk-I/O
+and "what does this node run" accounting against every row where etcd stands
+alone (`bench/provision/standalone-etcd.sh`; the rows measured with
+`--cluster-init` are kept under `bench/results/archive/`, not averaged in).
+So the harness can answer both questions instead of picking one and letting you guess which you got:
 
 | | |
 |---|---|

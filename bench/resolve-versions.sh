@@ -347,6 +347,27 @@ set_val NODE_EXPORTER_VERSION "${NODE_EXPORTER_VERSION:-auto}" r_node_exporter v
 r_flannel() { github_tags flannel-io/flannel '^v[0-9]+\.[0-9]+\.[0-9]+$'; }
 set_val FLANNEL_VERSION "${FLANNEL_VERSION:-auto}" r_flannel v0.28.0
 
+# The standalone etcd the k3s and Kairos legs run (bench/provision/standalone-
+# etcd.sh). Pinned like the observers: it is part of what those rows measure, so
+# it must not move between legs.
+r_etcd() { github_tags etcd-io/etcd '^v[0-9]+\.[0-9]+\.[0-9]+$'; }
+set_val ETCD_VERSION "${ETCD_VERSION:-auto}" r_etcd v3.6.7
+RES[ETCD_BINARY_URL]="https://github.com/etcd-io/etcd/releases/download/${RES[ETCD_VERSION]}/etcd-${RES[ETCD_VERSION]}-linux-amd64.tar.gz"
+SRC[ETCD_BINARY_URL]="derived from ETCD_VERSION"
+# Two upstream shapes: old releases carry a .sha256sum beside each asset, newer
+# ones publish a single SHA256SUMS for the whole release. On a transient miss we
+# keep the previously locked one rather than fall back to "whatever the mirror
+# serves", which is the failure this whole file exists to prevent.
+etcd_sha="$(curl -fsSL --max-time 30 "${RES[ETCD_BINARY_URL]}.sha256sum" 2>/dev/null | awk 'NR==1{print $1}' || true)"
+if [ -z "$etcd_sha" ]; then
+  etcd_asset="$(basename "${RES[ETCD_BINARY_URL]}")"
+  etcd_sha="$(curl -fsSL --max-time 30 "https://github.com/etcd-io/etcd/releases/download/${RES[ETCD_VERSION]}/SHA256SUMS" 2>/dev/null \
+    | awk -v n="$etcd_asset" '{a=$2; sub(/^\*/,"",a); if (a==n) print $1}' | head -1)"
+fi
+[ -n "$etcd_sha" ] || etcd_sha="$(old_val ETCD_SHA256)"
+[ -n "$etcd_sha" ] || { echo "cannot get a checksum for ${RES[ETCD_BINARY_URL]}" >&2; exit 1; }
+RES[ETCD_SHA256]="$etcd_sha"; SRC[ETCD_SHA256]="etcd release SHA256SUMS/.sha256sum"
+
 # The observers are pinned too. `latest` is the one thing that must not move
 # underneath a comparison: Prometheus is what computes every number, so a
 # silently upgraded Prometheus between two legs is a changed instrument.
@@ -378,6 +399,7 @@ KEYS=(
   MICROOS_CHANNEL MICROOS_VERSION MICROOS_QCOW2_URL
   NIXOS_BRANCH NIXOS_COMMIT
   NODE_EXPORTER_VERSION NODE_EXPORTER_IMAGE FLANNEL_VERSION
+  ETCD_VERSION ETCD_BINARY_URL ETCD_SHA256
   PROMETHEUS_VERSION PROMETHEUS_IMAGE GRAFANA_VERSION GRAFANA_IMAGE
 )
 

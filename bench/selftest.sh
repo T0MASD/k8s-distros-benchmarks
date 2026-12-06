@@ -81,7 +81,37 @@ ETCD_POD'
 # token, so a probe whose only real evidence is SQLite still says SQLite.
 ds_case 'sqlite (kine)'       'SQLITE:/var/lib/k0s/db/state.db
 ETCD_BIN:/var/lib/rancher/rke2/server/db/etcd/config'
-log "selftest: datastore classifier ok (sqlite, stale-sqlite-beats-2379, apiserver endpoint, static pod, etcd, embedded, unknown)"
+# The shape the k3s and Kairos legs must produce once etcd is the harness's own
+# process (bench/provision/standalone-etcd.sh): a separate binary answers, so the
+# label is the plain one — not the lone-port shape that means "inside some other
+# process", and not sqlite smuggled in by a k3s that ignored its datastore endpoint.
+ds_case 'etcd'                'ETCD_PROC
+ETCD_BIN:/var/lib/bench-etcd/bin/etcd
+ETCD_PORT'
+log "selftest: datastore classifier ok (sqlite, stale-sqlite-beats-2379, apiserver endpoint, static pod, etcd, standalone-process etcd, embedded, unknown)"
+
+# ---------------------------------------------------------------------------
+# what the legs expect of their datastore, where the harness owns it
+# ---------------------------------------------------------------------------
+# Expectations matter because they are what mismatches are judged against: k3s now
+# runs a standalone etcd in BOTH tables and Kairos does in --datastore=etcd, and the
+# label the probe gives a separate binary is plain 'etcd'. If these drifted back to
+# 'etcd (embedded)' — the --cluster-init shape — every honest standalone row would
+# suddenly warn as a mismatch, and worse, a real embedded run would match quietly.
+_DS_WAS="$DATASTORE"
+DATASTORE=default
+[ "$(datastore_kind "$(datastore_expect k3s)")" = etcd ] \
+  || die "selftest: k3s must be etcd in default mode too — standalone-etcd.sh runs in both modes"
+DATASTORE=etcd
+[ "$(datastore_expect k3s)" = etcd ] \
+  || die "selftest: k3s must expect the plain 'etcd' label; 'etcd (embedded)' was the --cluster-init shape and has no expectation left"
+[ "$(datastore_expect kairos)" = etcd ] \
+  || die "selftest: Kairos in etcd mode must expect the plain 'etcd' of the separate binary"
+DATASTORE=default
+[ "$(datastore_kind "$(datastore_expect kairos)")" = sqlite ] \
+  || die "selftest: Kairos as shipped stays on its bundled k3s' SQLite behind Kine — the switch is not free of notice"
+DATASTORE="$_DS_WAS"
+log "selftest: k3s and Kairos expect the standalone etcd wherever the harness owns one"
 
 # ---------------------------------------------------------------------------
 # rows are keyed by distro *and* datastore

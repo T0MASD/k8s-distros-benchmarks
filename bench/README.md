@@ -57,11 +57,11 @@ seven, so this harness publishes both answers. See the next section.
 |---|---|---|---|---|
 | `kubeadm` (baseline) | Ubuntu 24.04 | `pkgs.k8s.io` pool for `K8S_MINOR` | etcd, stacked static pod | unchanged |
 | `talos` | Talos Linux | `machine.kubelet.image` in the machine config | etcd, appliance service | unchanged |
-| `k3s` | Ubuntu 24.04 | `INSTALL_K3S_VERSION` | etcd (embedded) — `--cluster-init`, per the rule | unchanged |
+| `k3s` | Ubuntu 24.04 | `INSTALL_K3S_VERSION` | **etcd as its own process** — pinned etcd binary on `bench-etcd.service`, k3s connects over loopback TLS via `datastore-endpoint`; never k3s's embedded etcd (see the ruling below) | unchanged — the standalone etcd runs in both modes |
 | `k0s` | Ubuntu 24.04 | `K0S_VERSION`, `k0s install controller --single` | **SQLite behind Kine** — measured: the API server runs on `unix:/run/k0s/kine/kine.sock:2379`, despite `spec.storage.type` defaulting to etcd | `/etc/k0s/k0s.yaml` with `storage.type: etcd`, before the first start |
 | `rke2` | Ubuntu 24.04 | `INSTALL_RKE2_VERSION` | etcd, standalone process (`/var/lib/rancher/rke2/server/db/etcd`), which is what `rke2 server` with no config gives you | unchanged — `cluster-init` would swap in the *embedded* etcd, i.e. a different thing under test |
 | `canonical` | Ubuntu 24.04 | `k8s` snap channel `$(K8S_MINOR)/stable` | etcd (its `k8s-dqlite` backend was removed in 1.36) | unchanged |
-| `kairos` | Kairos on **Hadron** (the Kairos team's from-scratch musl+systemd base, since v4.4.0 the only one shipped) + bundled k3s | fixed by the ISO chosen at resolve time | **SQLite behind Kine** (bundled k3s) | `cluster-init: true` |
+| `kairos` | Kairos on **Hadron** (the Kairos team's from-scratch musl+systemd base, since v4.4.0 the only one shipped) + bundled k3s | fixed by the ISO chosen at resolve time | **SQLite behind Kine** (bundled k3s) | the standalone etcd of the k3s leg (`bench-etcd.service`) against the bundled k3s; an `/etc/k0s/k0s.yaml` with `storage.type: etcd` where the image bundles k0s |
 
 ## Datastores: two tables, because there are two fair questions
 
@@ -74,10 +74,27 @@ Kine, and so does the k3s Kairos bundles, which means the two ways of reading
 standalone etcd, as the blog says — the datastore docs said otherwise and the node
 disagreed with them.)
 
+And one ruling shapes what "on etcd" means here: **embedded etcd appears nowhere
+in the etcd table.** The k3s legs used to answer this with `--cluster-init`, but
+embedded means the etcd threads live inside the k3s process — its memory, its
+disk I/O, and "what does this node run" all stop being comparable against every
+row where etcd is a process of its own. The blog permits "or embedded etcd"; this
+harness declines the permission. The k3s and Kairos legs run a version-pinned
+etcd binary (`ETCD_VERSION`, pinned like the observers, checksummed from the
+lock) as its own `bench-etcd.service` with TLS on loopback — what kubeadm pays,
+so k3s is not the one row measured for free — and k3s connects to it as to any
+external datastore. The row carries the proof, not the claim: the probe sees the
+second binary (`ETCD_PROC`/`ETCD_BIN`), which classifies as plain `etcd`; an
+embedded one is a lone 2379 listener and classifies as `etcd (embedded)`; and if
+k3s came up on SQLite anyway, the legs' database guards die before collecting and
+`--require-datastore` refuses the table after. The rows measured while k3s ran
+`--cluster-init` (run 20261205-071059's k3s row and run 20261205-160906's k3s and
+kairos rows) are archived under `bench/results/archive/` — kept, not averaged in.
+
 | question | run it with | what you get |
 |---|---|---|
-| "what does installing each distro the easy way actually cost?" | `make bench-suite` | every distro on its own default backend, two of them on SQLite |
-| "what does each control plane cost?" | `make bench-suite-etcd` | every node on etcd, which is what the blog measured |
+| "what does installing each distro the easy way actually cost?" | `make bench-suite` | every distro on its own default backend, two of them on SQLite (k3s included: it is never left on sqlite, and never gets embedded etcd) |
+| "what does each control plane cost?" | `make bench-suite-etcd` | every node on etcd as its own process, which is the blog's comparison with its one permission declined |
 
 Only the `k0s` and `kairos` legs differ — RKE2's default is already a standalone
 etcd — so after a defaults run the second table is one short command away rather than

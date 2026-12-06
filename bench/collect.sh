@@ -265,6 +265,11 @@ jq -n \
        # Hadron and the one in the Sidero post was not.
        os_release: ($meta[0].os_release_pretty // null),
        os_id: ($meta[0].os_release_id // null),
+       # The pinned etcd binary on the rows that run their own (k3s, Kairos etcd
+       # mode) — recorded by bench/provision/standalone-etcd.sh from `etcd --version`
+       # on the node, not from the lock. The lock says what we meant to run; this
+       # says what answered the health check.
+       etcd: ($meta[0].etcd_version // null),
        base_os: (if ($meta[0].kairos_base_os // null) != null
                  then ([$meta[0].kairos_base_os, $meta[0].kairos_base_version]
                        | map(select(. != null and . != "")) | join(" "))

@@ -121,6 +121,12 @@ def load(results_dir: str, run_id: str | None, want: list[str] | None,
     never existed, exactly like averaging SQLite with etcd.
     """
     by_key: dict[tuple[str, str, str], list[dict]] = defaultdict(list)
+    # Comma-separated because a published table can legitimately span suites: when
+    # k3s and Kairos were re-measured on a standalone etcd, the honest blog-faithful
+    # table is the old one *plus* those two new rows, and pinning a single run id
+    # would silently drop them. Same discipline still applies: --require-datastore
+    # gates the whole result, and the footer names every run id that contributed.
+    run_ids = [s.strip() for s in run_id.split(",")] if run_id else None
     paths = sorted(glob.glob(os.path.join(results_dir, "*.json")))
     for p in paths:
         try:
@@ -131,7 +137,7 @@ def load(results_dir: str, run_id: str | None, want: list[str] | None,
             continue
         if "metrics" not in d:
             continue
-        if run_id and d.get("run_id") != run_id:
+        if run_ids and d.get("run_id") not in run_ids:
             continue
         if want and d.get("distro") not in want:
             continue
@@ -194,6 +200,7 @@ def aggregate(runs: list[dict]) -> dict:
         "os_release": versions.get("os_release"),
         "base_os": versions.get("base_os"),
         "base_image": versions.get("base_image"),
+        "etcd_version": versions.get("etcd"),
         "kernel": runs[0].get("kernel") or "—",
         "cpus": (runs[0].get("vm") or {}).get("cpus"),
         "memory_mb": (runs[0].get("vm") or {}).get("memory_mb"),
@@ -342,6 +349,15 @@ def footer_notes(rows: dict[str, dict], baseline: str, base: dict | None,
                          "Alpine/Ubuntu/Debian with k3s 1.30-1.32 — so its Kairos row is a different operating system, "
                          "not a different version of the same one.")
 
+    # The harness-pinned etcd those rows answered the health check with, named
+    # like the observers are: two rows whose etcd binaries differ are not one
+    # comparison, and anyone matching these rows against the Sidero post (k3s
+    # with --cluster-init) or against an earlier table needs to see what ran.
+    ets = sorted({row_label(r) + " on etcd " + r["etcd_version"]
+                  for r in rows.values() if r.get("etcd_version")})
+    if ets:
+        lines.append("standalone etcd (pinned binary, own process): " + ", ".join(ets))
+
     multi = [r for r in rows.values() if r["runs"] > 1]
     if multi:
         lines.append("averaged over multiple runs: "
@@ -422,7 +438,7 @@ def main() -> int:
     ap.add_argument("--results", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "results"))
     ap.add_argument("--baseline", default="kubeadm")
     ap.add_argument("--format", choices=["text", "markdown", "json", "html"], default="text")
-    ap.add_argument("--run-id", help="only this run id")
+    ap.add_argument("--run-id", help="only these run ids (comma-separated; a table may span suites)")
     ap.add_argument("--distros", help="comma-separated subset")
     ap.add_argument("--datastore", choices=["any", "etcd", "sqlite"], default="any",
                     help="only rows whose node was observed running this backend "

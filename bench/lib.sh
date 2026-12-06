@@ -326,10 +326,16 @@ datastore_expect() { # distro -> short label
   case "$d" in
     rke2)      printf 'etcd' ;;
     kairos)
-      if [ "$DATASTORE" = etcd ]; then printf 'etcd (embedded)'; else printf 'sqlite (kine)'; fi ;;
-    # k3s is etcd in both tables: the blog's inclusion rule is "could grow an HA
-    # control plane", and a sqlite k3s cannot, so --cluster-init is not a knob.
-    k3s)       printf 'etcd (embedded)' ;;
+      # etcd mode moves the bundled k3s onto the harness's own standalone etcd —
+      # plain 'etcd', because the probe sees the separate binary (ETCD_PROC/
+      # ETCD_BIN); see bench/provision/standalone-etcd.sh.
+      if [ "$DATASTORE" = etcd ]; then printf 'etcd'; else printf 'sqlite (kine)'; fi ;;
+    # k3s is etcd in both tables, and never the embedded flavour: the blog's
+    # inclusion rule ("could grow an HA control plane") rules out sqlite, and the
+    # ruling that etcd be its own process rules out --cluster-init. A label of
+    # 'etcd (embedded)' on this leg would mean k3s came up embedded anyway —
+    # the probe distinguishes them, and k3s's leg gate should have died first.
+    k3s)       printf 'etcd' ;;
     k0s)
       if [ "$DATASTORE" = etcd ]; then printf 'etcd (k0s-managed)'; else printf 'sqlite (kine)'; fi ;;
     kubeadm)   printf 'etcd (static pod)' ;;
