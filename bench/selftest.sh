@@ -310,6 +310,49 @@ log "selftest: a cluster that cannot schedule a pod is called out by name"
 
 log "selftest: load rows stay out of idle tables, latencies render from the block, digest splits are refused"
 
+# ---------------------------------------------------------------------------
+# Highlighting: the table must answer "which distro is the smallest" itself —
+# bold the minimum of every column — and refuse to crown artifacts: a column
+# where every row ties, Filesystem (a partition size, not consumption), Pods
+# (the burst the harness asked for) and the latency columns of a row that
+# timed out (a floor, not a latency) are all unrankable.
+# ---------------------------------------------------------------------------
+hdir="$(mktemp -d)"
+mk_h_row() { # distro mem cpu disksize allready timed_out
+  jq -n --arg d "$1" --argjson m "$2" --argjson c "$3" --argjson fs "$4" --argjson ar "$5" --argjson to "$6" \
+    '{distro:$d, run_id:"fixture", phase:"load", variant:"default",
+      metrics:{mem_bytes:$m, cpu_percent:$c, disk_io_bytes:1, net_bytes:1,
+               disk_used_bytes:1, disk_size_bytes:$fs, load1_avg:0.5},
+      datastore:{label:"etcd", mode:"default", mismatch:false, probed:true},
+      continuity:{up_coverage:1, samples:10, rebooted:false},
+      vm:{os:"ubuntu", cpus:2, memory_mb:4096}, window:{minutes:10},
+      versions:{kubernetes:"v1.37.3"},
+      observers:{prometheus_as_run:"p", node_exporter_as_run:"n"},
+      load:{pods:9, pods_ready:(if $to then 5 else 9 end), timed_out:$to,
+            apply_to_last_ready_seconds:$ar, window_seconds:600,
+            image:"registry.k8s.io/pause:3.10", image_digests:["sha256:aaa"],
+            pod_ready_seconds:{min:1.0, median:2.5, p95:6.0, max:9.0}}}' > "$hdir/$1.json"
+}
+mk_h_row kubeadm 2000 2 21474836480 12 false
+mk_h_row talos   1000 3 10737418240  4 true   # smallest mem; timed out, so All Ready must pass it over
+mk_h_row k3s     3000 1 21474836480  6 false
+md="$(bench/report.py --results "$hdir" --load --format markdown)"
+printf '%s' "$md" | grep -q '\*\*1000 B\*\*' || die "selftest: the smallest Memory was not bolded"
+printf '%s' "$md" | grep -q '\*\*1\.00%\*\*' || die "selftest: the smallest CPU was not bolded"
+printf '%s' "$md" | grep -q '\*\*6\.0 s\*\*' || die "selftest: the fastest All-Ready was not bolded"
+printf '%s' "$md" | grep -q '\*\*4\.0 s\*\*' \
+  && die "selftest: a timed-out row won a latency column — its number is a floor, not a latency"
+printf '%s' "$md" | grep -q '\*\*10\.0 GiB\*\*' \
+  && die "selftest: Filesystem is a partition size, not a result — it must never be ranked"
+printf '%s' "$md" | grep -q '\*\*1 B\*\*\|\*\*0\.50\*\*\|\*\*9\*\*' \
+  && die "selftest: uniform columns and Pods were highlighted — bold there says nothing"
+bench/report.py --results "$hdir" --load --format text | grep -q 'smallest in each column:' \
+  || die "selftest: piped text cannot bold, so it must name the winners in a footer line"
+bench/report.py --results "$hdir" --load --format html | grep -q '<b>1000 B</b>' \
+  || die "selftest: the html renderer must bold the minimum without escaping its own tags"
+rm -rf "$hdir"
+log "selftest: the smallest number in each column is bolded; floors, partitions and burst sizes cannot win"
+
 log "selftest: variant row keying, --variant default and the legacy-row default all behave"
 
 # ---------------------------------------------------------------------------

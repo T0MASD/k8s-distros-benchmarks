@@ -23,7 +23,9 @@ All single-node-capable (the blog's inclusion rule), all on one Kubernetes minor
 Both tables are 60 idle minutes per distro on identical 2 vCPU / 4 GB VMs, percentages
 against kubeadm, 240 samples per row, `up` coverage 1, prometheus `v3.16.0` /
 node_exporter `1.13.1`. Every `datastore` cell is what the node was **probed** running,
-not what a flag asked for.
+not what a flag asked for. In each column the smallest number is bold — `report.py`
+marks those itself, and does not rank Filesystem (a partition size, not consumption)
+or the load table's Pods (the burst it asked for).
 
 **Being re-measured (2026-12-06):** the kubeadm rows below were taken before the harness
 loaded `br_netfilter`, which flannel needs — its agent was crash-looping, and coredns and
@@ -40,11 +42,11 @@ kubeadm's absolute values may rise, which moves every percentage against it.
 
 | distro | kubernetes | datastore | Memory | CPU | Disk I/O | Network | Disk used |
 |---|---|---|---|---|---|---|---|
-| kubeadm | v1.37.3 | etcd (static pod) | 816.5 MiB | 1.42% | 358.2 MiB | 3.2 MiB | 3.8 GiB |
-| talos | v1.37.3 | etcd (appliance service) | 753.8 MiB (**−8%**) | 2.09% (+47%) | 121.7 MiB (**−66%**) | 4.3 MiB | 1.3 GiB (**−67%**) |
+| kubeadm | v1.37.3 | etcd (static pod) | 816.5 MiB | 1.42% | 358.2 MiB | **3.2 MiB** | 3.8 GiB |
+| talos | v1.37.3 | etcd (appliance service) | **753.8 MiB** (−8%) | 2.09% (+47%) | 121.7 MiB (−66%) | 4.3 MiB | **1.3 GiB** (−67%) |
 | k3s | v1.37.3+k3s1 | etcd | 1.1 GiB (+38%) | 1.61% (+13%) | 240.7 MiB (−33%) | 3.7 MiB | 3.7 GiB |
 | k0s | v1.37.2+k0s | sqlite (kine) | 848.6 MiB (+4%) | 1.70% (+19%) | 192.5 MiB (−46%) | 13.6 MiB (+326%) | 3.7 GiB |
-| kairos | v1.37.2+k3s1 | sqlite (kine) | 890.3 MiB (+9%) | 1.13% (**−21%**) | 106.7 MiB (−70%) | 4.2 MiB | 3.9 GiB |
+| kairos | v1.37.2+k3s1 | sqlite (kine) | 890.3 MiB (+9%) | **1.13%** (−21%) | **106.7 MiB** (−70%) | 4.2 MiB | 3.9 GiB |
 | rke2 | v1.37.3+rke2r1 | etcd | 1.4 GiB (+73%) | 4.07% (+186%) | 352.8 MiB (−2%) | 5.8 MiB | 7.0 GiB (+82%) |
 | canonical | v1.36.6 | etcd | 1.4 GiB (+77%) | 2.78% (+96%) | 390.7 MiB (+9%) | 16.5 MiB (+417%) | 6.0 GiB |
 
@@ -54,11 +56,11 @@ any row is not on etcd). Run ids `20261205-160906`, `20261206-012306` (k0s),
 
 | distro | kubernetes | datastore | Memory | CPU | Disk I/O | Network | Disk used |
 |---|---|---|---|---|---|---|---|
-| kubeadm | v1.37.3 | etcd (static pod) | 808.6 MiB | 1.94% | 352.6 MiB | 3.2 MiB | 3.8 GiB |
-| talos | v1.37.3 | etcd (appliance service) | 756.1 MiB (**−6%**) | 2.05% (+5%) | 158.6 MiB (**−55%**) | 4.3 MiB (+36%) | 1.3 GiB (**−67%**) |
+| kubeadm | v1.37.3 | etcd (static pod) | 808.6 MiB | 1.94% | 352.6 MiB | **3.2 MiB** | 3.8 GiB |
+| talos | v1.37.3 | etcd (appliance service) | **756.1 MiB** (−6%) | 2.05% (+5%) | 158.6 MiB (−55%) | 4.3 MiB (+36%) | **1.3 GiB** (−67%) |
 | k3s | v1.37.3+k3s1 | etcd | 1.1 GiB (+39%) | 1.61% (−17%) | 240.7 MiB (−32%) | 3.7 MiB (+17%) | 3.7 GiB (−4%) |
 | k0s | v1.37.2+k0s | etcd | 897.6 MiB (+11%) | 1.74% (−10%) | 207.1 MiB (−41%) | 13.6 MiB (+326%) | 3.8 GiB (−2%) |
-| kairos | v1.37.2+k3s1 | etcd | 948.9 MiB (+17%) | 1.40% (**−28%**) | 8.7 MiB (**−98%**) | 4.0 MiB (+27%) | 3.9 GiB (+2%) |
+| kairos | v1.37.2+k3s1 | etcd | 948.9 MiB (+17%) | **1.40%** (−28%) | **8.7 MiB** (−98%) | 4.0 MiB (+27%) | 3.9 GiB (+2%) |
 | rke2 | v1.37.3+rke2r1 | etcd | 1.4 GiB (+76%) | 4.52% (+132%) | 339.6 MiB (−4%) | 5.7 MiB (+79%) | 7.0 GiB (+82%) |
 | canonical | v1.36.6 | etcd | 1.4 GiB (+83%) | 2.96% (+52%) | 365.1 MiB (+4%) | 16.5 MiB (+418%) | 6.0 GiB (+58%) |
 

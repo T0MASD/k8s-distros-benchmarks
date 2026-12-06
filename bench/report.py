@@ -3,7 +3,9 @@
 
 Same framing as the Sidero Labs post: one baseline (kubeadm) and every other
 row expressed as a percentage of it, so "RKE2 is 150% heavier on memory" reads
-off the page. Numbers are averages/totals over the measured idle window.
+off the page. Numbers are averages/totals over the measured idle window. The
+smallest number in every measured column is bold: the table exists to answer
+"which distro is the smallest", so it says.
 
     bench/report.py                       # text table vs kubeadm
     bench/report.py --baseline talos
@@ -334,13 +336,25 @@ def baseline_row(rows: dict[str, dict], baseline: str) -> dict | None:
 
 
 def footer_notes(rows: dict[str, dict], baseline: str, base: dict | None,
-                 datastore_filter: str | None = None) -> list[str]:
+                 datastore_filter: str | None = None, marked: bool = True) -> list[str]:
     lines: list[str] = []
     if base:
         on = f" on {base['datastore']}" if base["datastore"] != "unknown" else ""
         lines.append(f"baseline: {row_label(base)}{on}   (percentages are vs the baseline, lower is smaller)")
     else:
         lines.append(f"incomplete rows: baseline '{baseline}' has no results; showing absolute values only")
+
+    # Say what the highlighting means, in the form the reader can actually use:
+    # bold where the renderer can bold, spelled out where it cannot (piped text).
+    wins = column_winners(rows)
+    if wins:
+        labels = {k: lbl for k, lbl, _ in METRICS}
+        if marked:
+            lines.append("bold = the smallest number in its column; Filesystem and Pods are not ranked "
+                         "(a partition size and the requested burst are not results)")
+        else:
+            lines.append("smallest in each column: " + " · ".join(
+                f"{labels[k]} {', '.join(sorted(w))}" for k, w in wins.items()))
 
     shape = next(iter(rows.values()), {})
     if shape.get("cpus") and shape.get("memory_mb"):
@@ -494,15 +508,65 @@ def footer_notes(rows: dict[str, dict], baseline: str, base: dict | None,
     return lines
 
 
-def cells(r: dict, base: dict | None, sep: str = " ") -> list[str]:
-    out = [row_label(r), str(r["kubernetes"]), r["datastore"]]
+# Highlighting. The question this whole harness exists to answer is "which distro
+# is the smallest", so the table answers it itself: the smallest number in every
+# measured column is wrapped in markers, and each renderer turns that into bold
+# for its format. Two columns are deliberately not ranked — Filesystem records the
+# partition the installer happened to make, not something the distro consumes
+# (Kairos once reported 124 GB for a 6.4 GB install), and Pods is the burst size
+# the harness asked for, identical by design. A "winner" in either would be an
+# artifact of the harness, not a result.
+MARK_ON, MARK_OFF = "\x01", "\x02"          # renderers translate; they never print
+HIGHLIGHT_SKIP = {"disk_size_bytes", "pods"}
+LATENCY_KEYS = ("apply_to_last_ready_seconds", "p95_pod_ready_seconds")
+
+
+def column_winners(rows: dict[str, dict]) -> dict[str, set[str]]:
+    """metric key -> the row labels holding the smallest value in that column.
+
+    Only rows with a number can win, ties all win, and a column where every row
+    ties is not highlighted at all — bold on every row says nothing. A row that
+    never scheduled its burst is excluded from the latency columns: its number is
+    a floor, not a latency, and letting it win would crown the failure the
+    footer already names."""
+    wins: dict[str, set[str]] = {}
+    for key, _, _ in METRICS:
+        if key in HIGHLIGHT_SKIP:
+            continue
+        vals: dict[str, float] = {}
+        for r in rows.values():
+            if key in LATENCY_KEYS and (r.get("load") or {}).get("timed_out"):
+                continue
+            v = (r.get("metrics") or {}).get(key, {}).get("mean")
+            if isinstance(v, (int, float)):
+                vals[row_label(r)] = float(v)
+        if len(vals) < 2:
+            continue
+        best = min(vals.values())
+        top = {lbl for lbl, v in vals.items() if v == best}
+        if len(top) < len(vals):        # a uniform column has no story to tell
+            wins[key] = top
+    return wins
+
+
+def _marked(text: str) -> str:
+    return MARK_ON + text + MARK_OFF
+
+
+def cells(r: dict, base: dict | None, sep: str = " ", wins: dict[str, set[str]] | None = None) -> list[str]:
+    wins = wins or {}
+    label = row_label(r)
+    out = [label, str(r["kubernetes"]), r["datastore"]]
     for key, _, kind in METRICS:
-        if key in ("apply_to_last_ready_seconds", "p95_pod_ready_seconds", "pods"):
-            out.append(load_cell(r, key, base))
+        if key in LATENCY_KEYS + ("pods",):
+            out.append(load_cell(r, key, base, win=label in wins.get(key, ())))
             continue
         v = r["metrics"][key]["mean"]
         b = base["metrics"][key]["mean"] if base else None
-        out.append(fmt(key, kind, v) + pct(v, b).replace(" (", sep + "("))
+        txt = fmt(key, kind, v)
+        if label in wins.get(key, ()):
+            txt = _marked(txt)
+        out.append(txt + pct(v, b).replace(" (", sep + "("))
     return out
 
 
@@ -524,7 +588,7 @@ def load_metric_value(r: dict, key: str):
     return None
 
 
-def load_cell(r: dict, key: str, base: dict | None) -> str:
+def load_cell(r: dict, key: str, base: dict | None, win: bool = False) -> str:
     """The three latency/count columns. Percentages against a baseline that timed
     out would compare two failures, so they are refused, not computed."""
     v = load_metric_value(r, key)
@@ -536,6 +600,8 @@ def load_cell(r: dict, key: str, base: dict | None) -> str:
     txt = human_seconds(v) if isinstance(v, (int, float)) else "—"
     if (r.get("load") or {}).get("timed_out"):
         return txt + " (timed out)"
+    if win and txt != "—":
+        txt = _marked(txt)
     if isinstance(v, (int, float)) and isinstance(b, (int, float)) and b > 0:
         pct = (v - b) / b * 100.0
         sign = "+" if pct >= 0 else ""
@@ -545,25 +611,40 @@ def load_cell(r: dict, key: str, base: dict | None) -> str:
 
 def table_rows(rows: dict[str, dict], baseline: str, sep: str) -> tuple[list[str], list[list[str]], dict | None]:
     """(headers, body, baseline) shared by every format: one sort, one cells(), one
-    baseline — three renderers disagreeing about ordering would be a silent bug."""
+    baseline, one set of column winners — three renderers disagreeing about ordering
+    or about which cell is the smallest would be a silent bug."""
     base = baseline_row(rows, baseline)
-    body = [cells(r, base, sep=sep) for r in sorted(rows.values(), key=row_sort_key)]
+    wins = column_winners(rows)
+    body = [cells(r, base, sep=sep, wins=wins) for r in sorted(rows.values(), key=row_sort_key)]
     return HEADERS, body, base
 
 
 def render_text(rows: dict[str, dict], baseline: str, datastore_filter: str | None = None) -> str:
     headers, body, base = table_rows(rows, baseline, " ")
-    lines = ["".join(f"{h:<{w}}" for h, w in zip(headers, WIDTHS)).rstrip(), "-" * 80]
-    lines += ["".join(f"{c:<{w}}" for c, w in zip(row, WIDTHS)).rstrip() for row in body]
+    # ANSI bold only on a terminal: a table captured into a log file must not be
+    # scattered with escape codes. Off a tty the winners are named in a footer line
+    # instead (footer_notes does that when marked is false), so the answer is
+    # present either way — styled on screen, spelled out in the log.
+    marked = sys.stdout.isatty()
+
+    def pad(cell: str, w: int) -> str:
+        plain = cell.replace(MARK_ON, "").replace(MARK_OFF, "")
+        shown = (cell.replace(MARK_ON, "\033[1m").replace(MARK_OFF, "\033[0m")
+                 if marked else plain)
+        return shown + " " * max(0, w - len(plain))
+
+    lines = ["".join(pad(h, w) for h, w in zip(headers, WIDTHS)).rstrip(), "-" * 80]
+    lines += ["".join(pad(c, w) for c, w in zip(row, WIDTHS)).rstrip() for row in body]
     lines.append("")
-    lines += footer_notes(rows, baseline, base, datastore_filter)
+    lines += footer_notes(rows, baseline, base, datastore_filter, marked=marked)
     return "\n".join(lines)
 
 
 def render_markdown(rows: dict[str, dict], baseline: str, datastore_filter: str | None = None) -> str:
     headers, body, base = table_rows(rows, baseline, "<br>")
     out = ["| " + " | ".join(headers) + " |", "|" + "---|" * len(headers)]
-    out += ["| " + " | ".join(row) + " |" for row in body]
+    out += ["| " + " | ".join(c.replace(MARK_ON, "**").replace(MARK_OFF, "**") for c in row) + " |"
+            for row in body]
     out.append("")
     out += footer_notes(rows, baseline, base, datastore_filter)
     return "\n".join(out)
@@ -574,9 +655,15 @@ def render_html(rows: dict[str, dict], baseline: str, datastore_filter: str | No
 
     headers, body, base = table_rows(rows, baseline, " ")   # " " keeps cells plain text under escape()
     esc = _html.escape
+
+    def cell(c: str) -> str:
+        # escape() leaves the \x01/\x02 markers untouched, so the tags go in after
+        # escaping and cannot be smuggled through a cell's own text
+        return esc(c).replace(MARK_ON, "<b>").replace(MARK_OFF, "</b>")
+
     out = ["<table border=1 cellpadding=6 style='font-family:ui-monospace,monospace'>",
            "<tr>" + "".join(f"<th>{esc(h)}</th>" for h in headers) + "</tr>"]
-    out += ["<tr>" + "".join(f"<td><b>{esc(c)}</b></td>" if i == 0 else f"<td>{esc(c)}</td>"
+    out += ["<tr>" + "".join(f"<td style='font-weight:600'>{cell(c)}</td>" if i == 0 else f"<td>{cell(c)}</td>"
                              for i, c in enumerate(row)) + "</tr>" for row in body]
     out.append("</table>")
     out.append("<p>" + "<br>".join(esc(l) for l in footer_notes(rows, baseline, base, datastore_filter)) + "</p>")
