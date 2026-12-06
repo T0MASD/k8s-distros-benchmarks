@@ -75,18 +75,8 @@ log "provisioning $DISTRO (run $RUN_ID)"
 # ---------------------------------------------------------------------------
 # kubectl routing: distros that are driven from the guest, and Talos from here
 # ---------------------------------------------------------------------------
-run_kubectl() { # distro "kubectl args as one string" [stdin-file]
-  local d="$1" args="$2" stdin="${3:-}"
-  if declare -F host_kubectl_prefix >/dev/null 2>&1; then
-    local pre; pre="$(host_kubectl_prefix)"
-    if [ -n "$stdin" ]; then bash -c "$pre $args" < "$stdin"
-    else bash -c "$pre $args"; fi
-  else
-    local pre; pre="$(guest_kubectl)"
-    if [ -n "$stdin" ]; then vm_run "$d" "$pre $args" < "$stdin"
-    else vm_run "$d" "$pre $args"; fi
-  fi
-}
+# run_kubectl lives in lib.sh now: load.sh drives the cluster too,
+# and a helper two scripts need belongs in the shared file.
 
 wait_node_ready() { # distro [timeout]
   local d="$1" timeout="${2:-$(( ${BENCH_READY_TIMEOUT:-420} ))}" waited=0 out

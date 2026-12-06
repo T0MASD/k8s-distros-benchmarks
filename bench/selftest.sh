@@ -195,6 +195,62 @@ jq 'del(.variant)' "$vdir/talos-a.json" > "$vdir/legacy.json" && rm "$vdir/talos
 [ "$("$BENCH_DIR/report.py" --results "$vdir" --variant default --format json | jq 'length')" = "1" ] \
   || die "selftest: rows without a variant field must read as 'default', not vanish"
 rm -rf "$vdir"
+
+# ---------------------------------------------------------------------------
+# load rows are a different question about the same machine
+# ---------------------------------------------------------------------------
+# A load row is the same distro, the same queries, a different window — exactly
+# the shape that would otherwise average a busy cluster into a quiet one under
+# one row. Assert the tables never mix, that the latency columns read the load
+# block (not the metrics block), that a timed-out row admits it, and that a
+# digest disagreement voids the "one comparison" claim loudly.
+ldir="$(mktemp -d)"
+mk_ld_row() { # distro phase file [timed_out] [digest]
+  local timed="${4:-false}" digest="${5:-sha256:aaa}"
+  jq -n --arg d "$1" --arg ph "$2" --argjson to "$timed" --arg dg "$digest" \
+    '{distro:$d, run_id:"fixture", phase:$ph, variant:"default",
+      metrics:{mem_bytes:1000, cpu_percent:1, disk_io_bytes:1, net_bytes:1,
+               disk_used_bytes:1, disk_size_bytes:1, load1_avg:0.5},
+      datastore:{label:"etcd", mode:"default", mismatch:false, probed:true},
+      continuity:{up_coverage:1, samples:10, rebooted:false},
+      vm:{os:"ubuntu", cpus:2, memory_mb:4096},
+      window:{minutes:10}, versions:{kubernetes:"v1.37.3"},
+      observers:{prometheus_as_run:"p", node_exporter_as_run:"n"},
+      load:{pods:9, pods_ready:(if $to then 5 else 9 end), timed_out:$to,
+            apply_to_last_ready_seconds:(if $to then null else 12.5 end),
+            window_seconds:600, image:"registry.k8s.io/pause:3.10",
+            image_digests:[$dg],
+            pod_ready_seconds:{min:1.0, median:2.5, p95:6.0, max:9.0}}}' > "$ldir/$3.json"
+}
+mk_ld_row kubeadm idle  ki
+mk_ld_row talos   idle  ti
+mk_ld_row kubeadm load  kl
+mk_ld_row talos   load  tl true
+[ "$("$BENCH_DIR/report.py" --results "$ldir" --format json | jq 'length')" = "2" ] \
+  || die "selftest: the idle table gained a load row — phase filtering is broken"
+[ "$("$BENCH_DIR/report.py" --results "$ldir" --load --format json | jq 'length')" = "2" ] \
+  || die "selftest: the load table is not the two load rows"
+md="$("$BENCH_DIR/report.py" --results "$ldir" --load --format markdown)"
+printf '%s' "$md" | grep -q '12\.5 s' \
+  || die "selftest: All Ready column missing — latency columns are not wired to the load block"
+printf '%s' "$md" | grep -q '6\.0 s' \
+  || die "selftest: p95 pod-ready column missing"
+printf '%s' "$md" | grep -q '9/5 (timed out)' \
+  || die "selftest: a timed_out load row must show pods/ready and say it timed out, not a clean 9"
+printf '%s' "$md" | grep -q 'never fully scheduled' \
+  || die "selftest: the load table must announce which rows never scheduled fully"
+printf '%s' "$md" | grep -q 'the same bytes' \
+  || die "selftest: identical pause digests across rows must be stated, not assumed"
+jq '.load.image_digests = ["sha256:bbb"]' "$ldir/tl.json" > "$ldir/tl.json.new" && mv "$ldir/tl.json.new" "$ldir/tl.json"
+"$BENCH_DIR/report.py" --results "$ldir" --load --format markdown \
+  | grep -q 'NOT identical across rows' \
+  || die "selftest: differing pause digests must void the one-comparison claim"
+# --load with a --run-id list still filters by run
+"$BENCH_DIR/report.py" --results "$ldir" --load --run-id fixture --format json | jq -e 'length == 2' >/dev/null \
+  || die "selftest: --run-id and --load must compose"
+rm -rf "$ldir"
+log "selftest: load rows stay out of idle tables, latencies render from the block, digest splits are refused"
+
 log "selftest: variant row keying, --variant default and the legacy-row default all behave"
 
 # ---------------------------------------------------------------------------

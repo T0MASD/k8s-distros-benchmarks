@@ -835,6 +835,27 @@ bench-suite:
 	$(call NEED_VERSIONS)
 	@bench/run.sh
 
+.PHONY: bench-suite-etcd
+bench-suite-etcd:
+	$(call NEED_VERSIONS)
+	@bench/run.sh --datastore=etcd
+
+.PHONY: bench-report-etcd
+bench-report-etcd:
+	@bench/report.py --datastore etcd --require-datastore etcd
+
+# The occupied-cluster table: one 10-minute load window per distro (50 pinned
+# pause pods), no idle window — roughly 3h30 for all seven, on top of the same
+# provisioning as bench-suite. Tables: bench/report.py --load.
+.PHONY: bench-load-suite
+bench-load-suite:
+	$(call NEED_VERSIONS)
+	@bench/run.sh --load-only
+
+.PHONY: bench-report-load
+bench-report-load:
+	@bench/report.py --load
+
 .PHONY: bench-quick
 bench-quick:
 	$(call NEED_VERSIONS)

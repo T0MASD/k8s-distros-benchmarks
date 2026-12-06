@@ -155,6 +155,27 @@ lock_declared() {
   jq -r --arg k "$1" '.values[$k].value // empty' "$LOCK_FILE" 2>/dev/null
 }
 
+# ---------------------------------------------------------------------------
+# kubectl, wherever it lives
+# ---------------------------------------------------------------------------
+# Most distros take instructions over ssh and run their own kubectl; Talos has no
+# ssh at all, so it ships a host_kubectl_prefix and the host's kubectl talks to the
+# forwarded API. Everyone above this line (provision's Ready check, load's pod
+# driver) speaks through this one function, so the load phase measures Talos the
+# same way it measures the rest.
+run_kubectl() { # distro "kubectl args as one string" [stdin-file]
+  local d="$1" args="$2" stdin="${3:-}"
+  if declare -F host_kubectl_prefix >/dev/null 2>&1; then
+    local pre; pre="$(host_kubectl_prefix)"
+    if [ -n "$stdin" ]; then bash -c "$pre $args" < "$stdin"
+    else bash -c "$pre $args"; fi
+  else
+    local pre; pre="$(guest_kubectl)"
+    if [ -n "$stdin" ]; then vm_run "$d" "$pre $args" < "$stdin"
+    else vm_run "$d" "$pre $args"; fi
+  fi
+}
+
 # kairos_iso_url — the URL to fetch the current KAIROS_ISO_NAME from. The name and the
 # URL are separate lock keys, so BENCH_OVERRIDE_KAIROS_ISO_NAME alone would leave the
 # URL pointing at the locked image and the leg would measure the wrong ISO while the row

@@ -9,6 +9,9 @@
 #   bench/run.sh --parallel                 # idle them together (needs host CPU/RAM to spare)
 #   bench/run.sh --runs=3                   # average each distro over 3 idle windows
 #   bench/run.sh --datastore=etcd           # normalise every distro that can choose
+#   bench/run.sh --load                     # after each idle window, also measure a load window
+#   bench/run.sh --load-only                # skip the idle window: settle, then measure the load
+#                                           #   (BENCH_LOAD_PODS=50, BENCH_LOAD_WINDOW=600 by default)
 #                                           # onto etcd; the blog's own criteria
 #                                           # ("control plane and etcd—or embedded
 #                                           # etcd—on each node", SQLite builds not
@@ -46,6 +49,9 @@ TEARDOWN=1
 FETCH=1
 CHECK_PROM=1
 RUNS=1
+LOAD=0                              # 1 = also measure a load window (bench/load.sh)
+LOAD_PODS="${BENCH_LOAD_PODS:-50}"   # pods total; one is the untimed warmup
+LOAD_WINDOW="${BENCH_LOAD_WINDOW:-600}"   # seconds measured, starting at last-pod-Ready
 
 for a in "$@"; do
   case "$a" in
@@ -59,6 +65,8 @@ for a in "$@"; do
     --settle=*) SETTLE_MINUTES="${a#*=}" ;;
     --quick) SETTLE_MINUTES=5; IDLE_MINUTES=15 ;;   # short windows, same plumbing
     --datastore=*) DATASTORE="${a#*=}" ;;
+    --load) LOAD=1 ;;
+    --load-only) LOAD=1; IDLE_MINUTES=0 ;;   # settle, then measure the load window only
     -h|--help) awk 'NR>2{ if ($0 !~ /^#/) exit; sub(/^# ?/, ""); print }' "${BASH_SOURCE[0]}"; exit 0 ;;
     *) die "unknown argument: $a" ;;
   esac
@@ -179,9 +187,39 @@ idle_and_collect() {
     log "$d: idle window — ${left}s of quiet ahead (no ssh, no API calls, nothing but the scrape)"
     sleep "$left"
   fi
-  BENCH_RESULTS_DIR="$RESULTS_DIR" "$BENCH_DIR/collect.sh" "$d" \
+  BENCH_RESULTS_DIR="$RESULTS_DIR" "$BENCH_DIR/collect.sh" "$d" --phase idle \
     --out "$RESULTS_DIR/$d-$RUN_ID-r$run_n.json" >/dev/null
   log "$d: collected run $run_n"
+}
+
+load_and_collect() { # the occupied-cluster table: bench/load.sh explains the fairness rules
+  local d="$1" run_n="$2"
+  local state; state="$(state_dir "$d")"
+  [ -f "$state/ready" ] || die "$d: no ready marker"
+  local ready_at settle
+  ready_at="$(jq -r .ready_at "$state/ready")"
+  settle="$(jq -r .settle_minutes "$state/ready")"
+  local start=$(( $(python3 -c 'import sys,datetime;print(int(datetime.datetime.fromisoformat(sys.argv[1].replace("Z","+00:00")).timestamp()))' "$ready_at") + settle * 60 ))
+  local now left
+  now="$(date +%s)"; left=$(( start - now ))
+  if [ "$left" -gt 0 ]; then
+    log "$d: settling ${left}s before the load phase"
+    sleep "$left"
+  fi
+  BENCH_LOAD_PODS="$LOAD_PODS" BENCH_LOAD_WINDOW="$LOAD_WINDOW" \
+    "$BENCH_DIR/load.sh" "$d" --out "$RESULTS_DIR/$d-$RUN_ID-r$run_n-load.json"
+  log "$d: collected load run $run_n"
+}
+
+collect_all() { # what one provisioned leg produces: load first (the idle rows then
+  # measure an untouched cluster, and the burst's etcd compaction cannot leak into them)
+  local d="$1" run_n="$2"
+  if [ "$LOAD" = 1 ] && ! load_and_collect "$d" "$run_n"; then return 1; fi
+  if [ "$IDLE_MINUTES" -gt 0 ] && ! idle_and_collect "$d" "$run_n"; then return 1; fi
+  if [ "$LOAD" != 1 ] && [ "$IDLE_MINUTES" -le 0 ]; then
+    err "$d: nothing to collect — idle is 0 and --load was not given"
+    return 1
+  fi
 }
 
 # ---------------------------------------------------------------------------

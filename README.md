@@ -48,8 +48,10 @@ make bench-selftest      # no VMs: proves scrape -> query -> collect -> report
 make bench-quick         # short windows: proves the real path, ~3-4h
 make bench-suite         # the comparison as shipped, 60 idle minutes each, ~9-10h
 make bench-suite-etcd    # the blog's comparison: every node on etcd
+make bench-load-suite    # the same clusters under load: 50 pinned pause pods, 10 min each, ~3.5h
 make bench-report        # the table, as percentages vs kubeadm
 make bench-report-etcd   # that table, and fail if any row is not on etcd
+make bench-report-load   # the load table (bench/report.py --load)
 make bench-teardown      # stop the VMs and the observers
 make bench-clean         # reclaim ~25 GB of thin VM disks (results are kept)
 ```
@@ -148,8 +150,9 @@ bench/
   provision.sh           per-distro phases: pre -> install -> ready -> observe
   provision/             one installer per distro, plus the shared Ubuntu base
   collect.sh             Prometheus queries for one window -> results/*.json
+  load.sh                the occupied-cluster window: pod burst, then a load-phase row
   report.py              the comparison table (text, markdown, html, json)
-  run.sh                 whole suite, sequential or parallel, N runs
+  run.sh                 whole suite, sequential or parallel, N runs, --load
   selftest.sh            the measurement path with fake exporters, no VMs
   observe/               Prometheus, Grafana, the node-exporter manifest
 ```

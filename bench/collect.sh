@@ -18,7 +18,7 @@ require_versions
 need_cmd curl jq python3
 
 PROM_URL="${BENCH_PROM_URL:-http://127.0.0.1:9090}"
-DISTRO="" WINDOW="" FROM="" TO="" OUT=""
+DISTRO="" WINDOW="" FROM="" TO="" OUT="" PHASE=""
 
 usage() { awk 'NR>2{ if ($0 !~ /^#/) exit; sub(/^# ?/, ""); print }' "${BASH_SOURCE[0]}"; exit 2; }
 while [ $# -gt 0 ]; do
@@ -27,6 +27,7 @@ while [ $# -gt 0 ]; do
     --from) FROM="$2"; shift ;;
     --to) TO="$2"; shift ;;
     --out) OUT="$2"; shift ;;
+    --phase) PHASE="$2"; shift ;;
     --prom) PROM_URL="$2"; shift ;;
     -h|--help) usage ;;
     -*) usage ;;
@@ -35,6 +36,12 @@ while [ $# -gt 0 ]; do
   shift
 done
 valid_distro "$DISTRO" || usage
+# Which question this row answers. An idle row and a load row come from the same
+# distro through the same queries — only the window and the phase differ — and a
+# table that mixed them would average a quiet cluster with a busy one and call it
+# one machine. Rows without a phase (written before this existed) are idle rows.
+case "$PHASE" in ""|idle|load) ;; *) die "--phase must be idle or load, got '$PHASE'" ;; esac
+PHASE="${PHASE:-idle}"
 
 state="$(state_dir "$DISTRO")"
 [ -f "$state/ready" ] || die "$DISTRO has no ready marker — run: bench/provision.sh $DISTRO"
@@ -195,7 +202,7 @@ if [ "${BENCH_PARALLEL:-0}" = 1 ]; then
 fi
 
 jq -n \
-  --arg distro "$DISTRO" --arg run_id "$RUN_ID" \
+  --arg distro "$DISTRO" --arg run_id "$RUN_ID" --arg phase "$PHASE" \
   --arg start "$(to_iso "$start")" --arg end "$(to_iso "$end")" --argjson minutes "$mins" \
   --argjson end_epoch "$end" \
   --slurpfile m "$metrics_json" \
@@ -208,6 +215,7 @@ jq -n \
   '{
      distro: $distro,
      run_id: $run_id,
+     phase: $phase,
      # report.py keys on (distro, datastore, variant). Two Talos rows — dashboard on and
      # dashboard off, or 1.14 and a beta — are two systems, and one averaged row built
      # from both would describe neither.

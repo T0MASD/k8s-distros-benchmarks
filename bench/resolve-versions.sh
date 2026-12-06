@@ -347,6 +347,19 @@ set_val NODE_EXPORTER_VERSION "${NODE_EXPORTER_VERSION:-auto}" r_node_exporter v
 r_flannel() { github_tags flannel-io/flannel '^v[0-9]+\.[0-9]+\.[0-9]+$'; }
 set_val FLANNEL_VERSION "${FLANNEL_VERSION:-auto}" r_flannel v0.28.0
 
+# The load table's payload (bench/load.sh). One image everywhere, resolved from
+# the registry's own tag list — pod latencies compared across distros mean
+# nothing if the distros pulled different bytes.
+r_pause() {
+  # -L matters: registry.k8s.io answers /v2/ with a 307 to the artifact registry,
+  # and without it every refresh silently falls back.
+  curl -fsSL --max-time 30 https://registry.k8s.io/v2/pause/tags/list 2>/dev/null \
+    | jq -r '.tags[]?' | grep -E '^[0-9]+\.[0-9]+(\.[0-9]+)?$' | sort -V | tail -1
+}
+set_val PAUSE_VERSION "${PAUSE_VERSION:-auto}" r_pause 3.9
+RES[PAUSE_IMAGE]="registry.k8s.io/pause:${RES[PAUSE_VERSION]}"
+SRC[PAUSE_IMAGE]="registry.k8s.io pause tags"
+
 # The standalone etcd the k3s and Kairos legs run (bench/provision/standalone-
 # etcd.sh). Pinned like the observers: it is part of what those rows measure, so
 # it must not move between legs.
@@ -400,6 +413,7 @@ KEYS=(
   NIXOS_BRANCH NIXOS_COMMIT
   NODE_EXPORTER_VERSION NODE_EXPORTER_IMAGE FLANNEL_VERSION
   ETCD_VERSION ETCD_BINARY_URL ETCD_SHA256
+  PAUSE_VERSION PAUSE_IMAGE
   PROMETHEUS_VERSION PROMETHEUS_IMAGE GRAFANA_VERSION GRAFANA_IMAGE
 )
 

@@ -179,6 +179,62 @@ etcd, and for Talos the etcd appliance's member directory is read through
 `talosctl ls` so its label is an observation like everyone else's — unless the API
 gives nothing, in which case the row says `unknown` and is marked unprobed.
 
+## The load table: what a cluster costs while it is being used
+
+The idle columns answer "what does this cluster cost while nobody uses it".
+`bench/run.sh --load-only` (or `make bench-load-suite`) answers "what does it
+cost while everybody does": the same VMs, the same observers, the same queries —
+only the window changes. Each leg settles, schedules a crowd of bare pods, and
+measures ten minutes with the cluster occupied:
+
+```bash
+make bench-load-suite                 # all seven, ~3.5h
+bench/run.sh --distros=k3s --load     # idle window AND a load window
+bench/load.sh talos --out bench/results/talos-<run>-r1-load.json   # one cluster, already provisioned
+bench/report.py --load                # the table; baseline and caveats as usual
+```
+
+The workload has to be identical everywhere or the table stops being a
+comparison, so the rules are deliberately simple:
+
+- **one payload**: the pinned `PAUSE_IMAGE` (`PAUSE_VERSION` in
+  `versions.conf`, resolved from the registry's own tag list — the observers'
+  rule again: the thing that produces a number is never `latest`). Each row
+  then records the `imageID` digest its *own node* pulled, and the report
+  states whether every row ran the same bytes — if the digests differ, the
+  footnote says plainly that the table is not one comparison.
+- **one burst**: pods go in in a single `kubectl apply` after a warmup pod has
+  already gone Ready, so the one-time image pull sits outside the timed path
+  and the clock measures scheduling and CNI, not a registry.
+- **the window starts at the LAST pod's Ready transition**, not at the apply —
+  an early pod banking its distro's quiet minutes while a late pod is still
+  queueing would reward the slowest scheduler.
+- **latencies from node-side timestamps only** (`creationTimestamp` vs the
+  Ready condition's `lastTransitionTime`): one clock per cluster, host clocks
+  excluded. The table's own columns are how long the crowd took to be fully
+  scheduled and the p95 pod-ready time — on a single node those are the
+  schedulability measurement, and the resource columns are its cost.
+- **the API is polled on the same schedule everywhere** (a pod and node list
+  every 10 s during the window): an occupied cluster is also a cluster whose
+  API is being read, and that is control-plane work this harness can bill.
+- **tolerations for the control-plane taints**, so bare pods land on the one
+  node of every distro alike, whatever each distro calls its master.
+
+Tuning: `BENCH_LOAD_PODS` (default 50 — the honest saturation point for 2 vCPU;
+at 200 every node queues for the same sandbox budget and the table flattens)
+and `BENCH_LOAD_WINDOW` (default 600 s).
+
+A distro that cannot get its pods Ready in time **does not get a silent zero**:
+the row records `timed_out` with the count that made it, the table names the
+row among "never fully scheduled", and its percentages honestly describe a
+cluster stuck short of the target. Phase is part of the row (`"phase":
+"load"`), and load rows and idle rows never share a table — they are different
+questions about the same machine, and averaging them would invent a machine
+that is neither. The `make bench-selftest` fixtures assert exactly that: no
+load row leaks into the idle table, the latency columns read the load block,
+a timed-out row admits it, and a digest disagreement voids the comparison
+claim.
+
 ## Running it
 
 ```bash
@@ -348,7 +404,8 @@ bench/
   vm.sh                  detached VM lifecycle: up/down/reset/status/wait-ssh/ssh/logs
   provision.sh           orchestrator: pre -> install -> ready -> observe
   provision/             per-distro installers + the shared Ubuntu base
-  collect.sh             PromQL over the idle window -> bench/results/*.json
+  collect.sh             PromQL over one window (idle or load) -> bench/results/*.json
+  load.sh                the occupied-cluster window: pod burst, then collect --phase load
   report.py              the comparison table (+ percentages vs baseline)
   run.sh                 the whole suite
   check-deps.sh          host tool check

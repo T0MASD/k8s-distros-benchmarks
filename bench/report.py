@@ -50,7 +50,7 @@ import statistics
 import sys
 from collections import defaultdict
 
-METRICS = [
+IDLE_METRICS = [
     ("mem_bytes", "Memory", "bytes"),
     ("cpu_percent", "CPU", "percent"),
     ("disk_io_bytes", "Disk I/O", "bytes"),
@@ -64,7 +64,43 @@ METRICS = [
     ("disk_size_bytes", "Filesystem", "bytes"),
 ]
 
+# The load table (bench/load.sh). Same Prometheus, same node_exporter, same
+# queries — only the window changes: from the last pod's Ready transition for
+# LOAD_WINDOW seconds, every distro alike. Filesystem size has no place here:
+# it is the idle table's "how much disk does a cluster take", and the load
+# window does not change it. The two latency columns are what a schedulable
+# cluster is actually judged on — how long the crowd took, and how long its
+# slowest tolerated member waited.
+LOAD_METRICS = [
+    ("mem_bytes", "Memory", "bytes"),
+    ("cpu_percent", "CPU", "percent"),
+    ("disk_io_bytes", "Disk I/O", "bytes"),
+    ("net_bytes", "Network", "bytes"),
+    ("disk_used_bytes", "Disk used", "bytes"),
+    ("load1_avg", "Load avg", "raw"),
+    ("apply_to_last_ready_seconds", "All Ready", "seconds"),
+    ("p95_pod_ready_seconds", "p95 pod-ready", "seconds"),
+    ("pods", "Pods", "count"),
+]
+
+# Which set the module renders; main() switches it for --load. HEADERS/WIDTHS
+# are built from this at import, so keep the switch before main's first render.
+METRICS = IDLE_METRICS
+
 ORDER = ["kubeadm", "talos", "k3s", "k0s", "kairos", "rke2", "canonical"]
+
+# Which table main() asked for; footer_notes reads it to append the load notes.
+LOAD_MODE = False
+
+def human_seconds(n: float | None) -> str:
+    if n is None:
+        return "—"
+    n = float(n)
+    if n < 1:
+        return f"{n * 1000:.0f} ms"
+    if n < 120:
+        return f"{n:.1f} s"
+    return f"{n / 60:.1f} min"
 
 
 def human_bytes(n: float | None) -> str:
@@ -111,7 +147,7 @@ def row_overrides(d: dict) -> list:
 
 
 def load(results_dir: str, run_id: str | None, want: list[str] | None,
-         datastore: str, variant: str) -> dict[tuple[str, str, str], list[dict]]:
+         datastore: str, variant: str, phase: str = "idle") -> dict[tuple[str, str, str], list[dict]]:
     """Group result files by (distro, datastore, variant).
 
     Two keys, not one, because two things get a distro into two rows: what backs the
@@ -136,6 +172,11 @@ def load(results_dir: str, run_id: str | None, want: list[str] | None,
             print(f"warn: skipping {p}: {e}", file=sys.stderr)
             continue
         if "metrics" not in d:
+            continue
+        # A phase is a different question about the same machine, not a variant of
+        # it: idle rows and load rows share key and columns and must never share a
+        # table. Rows written before phases existed are idle rows.
+        if d.get("phase", "idle") != phase:
             continue
         if run_ids and d.get("run_id") not in run_ids:
             continue
@@ -202,6 +243,8 @@ def aggregate(runs: list[dict]) -> dict:
         "base_image": versions.get("base_image"),
         "etcd_version": versions.get("etcd"),
         "kernel": runs[0].get("kernel") or "—",
+        # the load block, for the load table's extra columns and footnotes
+        "load": (runs[0].get("load") or {}),
         "cpus": (runs[0].get("vm") or {}).get("cpus"),
         "memory_mb": (runs[0].get("vm") or {}).get("memory_mb"),
         "window_min": (runs[0].get("window") or {}).get("minutes"),
@@ -328,6 +371,24 @@ def footer_notes(rows: dict[str, dict], baseline: str, base: dict | None,
     # is a real possibility and a node_exporter change moves metric names, which
     # moves columns — two rows measured by two different collectors are not one
     # comparison, and the table should admit that rather than hide it.
+    if LOAD_MODE:
+        digests = sorted({d for r in rows.values() for d in ((r.get("load") or {}).get("image_digests") or [])})
+        images = sorted({(r.get("load") or {}).get("image") for r in rows.values() if (r.get("load") or {}).get("image")})
+        lines.append("load table: pods applied at once after an untimed warmup pod; the window starts at the "
+                     "LAST pod's Ready transition so the slowest scheduler cannot bank quiet minutes; "
+                     "API polled every 10s during it; latencies from node-side timestamps only")
+        if images:
+            lines.append("load image: " + ", ".join(images))
+        if digests:
+            same = len(digests) == 1
+            lines.append("image digests reported by the nodes: " + ", ".join(digests)
+                         + (" — every row ran the same bytes" if same
+                            else " — NOT identical across rows: the digests above differ; this is not one comparison"))
+        late = sorted({row_label(r) for r in rows.values() if (r.get("load") or {}).get("timed_out")})
+        if late:
+            lines.append("never fully scheduled — these rows' percentages describe a cluster stuck short of its "
+                         "target, and their latencies are floors, not ceilings: " + ", ".join(late))
+
     proms = sorted({str((r.get("observers") or {}).get("prometheus_as_run") or "—") for r in rows.values()})
     nes = sorted({str((r.get("observers") or {}).get("node_exporter_as_run") or "—") for r in rows.values()})
     if proms != ["—"] or nes != ["—"]:
@@ -383,6 +444,9 @@ def footer_notes(rows: dict[str, dict], baseline: str, base: dict | None,
 def cells(r: dict, base: dict | None, sep: str = " ") -> list[str]:
     out = [row_label(r), str(r["kubernetes"]), r["datastore"]]
     for key, _, kind in METRICS:
+        if key in ("apply_to_last_ready_seconds", "p95_pod_ready_seconds", "pods"):
+            out.append(load_cell(r, key, base))
+            continue
         v = r["metrics"][key]["mean"]
         b = base["metrics"][key]["mean"] if base else None
         out.append(fmt(key, kind, v) + pct(v, b).replace(" (", sep + "("))
@@ -393,6 +457,37 @@ HEADERS = ["distro", "kubernetes", "datastore"] + [label for _, label, _ in METR
 # 16 for kubernetes: v1.37.3+k3s1 is 14 chars and at 15 the next cell butts up
 # against it. 20 for datastore: "etcd (k0s-managed)" is 18.
 WIDTHS = [10, 16, 20] + [18] * len(METRICS)
+
+
+def load_metric_value(r: dict, key: str):
+    ld = r.get("load") or {}
+    pr = ld.get("pod_ready_seconds") or {}
+    if key == "apply_to_last_ready_seconds":
+        return ld.get("apply_to_last_ready_seconds")
+    if key == "p95_pod_ready_seconds":
+        return pr.get("p95")
+    if key == "pods":
+        return ld.get("pods")
+    return None
+
+
+def load_cell(r: dict, key: str, base: dict | None) -> str:
+    """The three latency/count columns. Percentages against a baseline that timed
+    out would compare two failures, so they are refused, not computed."""
+    v = load_metric_value(r, key)
+    b = load_metric_value(base, key) if base else None
+    if key == "pods":
+        ready = (r.get("load") or {}).get("pods_ready")
+        txt = "—" if v is None else (f"{v}/{ready}" if ready != v else str(v))
+        return txt + (" (timed out)" if (r.get("load") or {}).get("timed_out") else "")
+    txt = human_seconds(v) if isinstance(v, (int, float)) else "—"
+    if (r.get("load") or {}).get("timed_out"):
+        return txt + " (timed out)"
+    if isinstance(v, (int, float)) and isinstance(b, (int, float)) and b > 0:
+        pct = (v - b) / b * 100.0
+        sign = "+" if pct >= 0 else ""
+        txt += f"<br>({sign}{pct:.0f}%)"
+    return txt
 
 
 def render_text(rows: dict[str, dict], baseline: str, datastore_filter: str | None = None) -> str:
@@ -446,20 +541,33 @@ def main() -> int:
     ap.add_argument("--require-datastore", choices=["etcd", "sqlite"],
                     help="fail if any row in the table runs something else — use it before "
                          "publishing a table that claims to be like-for-like")
+    ap.add_argument("--load", action="store_true",
+                    help="the load table (bench/load.sh): same queries, window measured while the "
+                         "cluster is occupied — plus all-Ready and p95 pod-latency columns")
     ap.add_argument("--variant", default="any",
                     help="'default' for the pinned configuration only (what you publish), 'any' (default) to "
                          "also show variant rows, or an exact variant label")
     args = ap.parse_args()
 
+    global METRICS, HEADERS, WIDTHS
+    global LOAD_MODE
+    if args.load:
+        LOAD_MODE = True
+        METRICS = LOAD_METRICS
+        HEADERS = ["distro", "kubernetes", "datastore"] + [label for _, label, _ in LOAD_METRICS]
+        WIDTHS = [10, 16, 20] + [18] * len(LOAD_METRICS)
+
     want = [d.strip() for d in args.distros.split(",")] if args.distros else None
-    raw = load(args.results, args.run_id, want, args.datastore, args.variant)
+    raw = load(args.results, args.run_id, want, args.datastore, args.variant,
+               phase="load" if args.load else "idle")
     if not raw:
         hint = f" in {args.results}"
         if args.datastore != "any":
             hint += f" with a {args.datastore}-backed datastore"
         if args.variant not in ("any",):
             hint += f" as variant '{args.variant}'"
-        print(f"no results{hint} — run: make bench-suite", file=sys.stderr)
+        print(f"no results{hint} — run: make bench-suite"
+              + (" (or bench/run.sh --load-only for load rows)" if args.load else ""), file=sys.stderr)
         return 1
     # Key includes the variant: two rows of one distro must stay addressable apart.
     rows = {f"{k[0]}|{k[1]}|{k[2]}": aggregate(runs) for k, runs in raw.items()}
