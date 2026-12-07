@@ -95,7 +95,7 @@ already in the lock may be overridden, because unrestricted indirection would ha
 overwrite `PATH`. Both the pinned and the used value land in `provenance`.
 
 ```bash
-BENCH_TALOS_EXTRA_KERNEL_ARGS=console=ttyS0 bench/run.sh --distros=talos        # dashboard on
+BENCH_TALOS_EXTRA_KERNEL_ARGS=console=ttyS0,talos.dashboard.disabled=1 bench/run.sh --distros=talos   # dashboard off
 BENCH_OVERRIDE_TALOS_VERSION=v1.15.0-beta.0 bench/run.sh --distros=talos        # beta, K8s still 1.37
 ```
 
@@ -197,10 +197,11 @@ the way: `microos-start` booted the base image instead of its overlay, and
 - `kubeadm`'s control-plane taint is removed, or the exporter cannot schedule on the
   only node and the baseline row comes back empty;
 - nothing SSHes into a VM during the window — the scrape is the only outside traffic;
-- defaults are kept (no `--disable=traefik`, no tuning). The one deviation is Talos's
-  local dashboard off, as Sidero run it; since Talos 1.14 kernel args belong to the
-  installer image, the harness asks [Image Factory](https://factory.talos.dev) for a
-  schematic carrying `console=ttyS0,talos.dashboard.disabled=1`.
+- defaults are kept (no `--disable=traefik`, no tuning). Talos keeps its local
+  dashboard on in the default idle suite; the etcd and load-only suites turn it off.
+  Since Talos 1.14 kernel args belong to the installer image, so the harness asks
+  [Image Factory](https://factory.talos.dev) for a schematic carrying `console=ttyS0`
+  (plus `talos.dashboard.disabled=1` when the dashboard is off).
 
 ## Known limits
 

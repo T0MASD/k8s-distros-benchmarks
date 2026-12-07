@@ -140,6 +140,17 @@ phase_pre() {
   log "kairos: image $iso (base: ${base:-unknown} ${bver:-?}, release ${kvar:-?}, flavour ${flav:-generic})"
 }
 
+# On Kairos /var is a RAM-backed overlay; only listed paths (/var/lib/rancher,
+# /usr/local, …) reach the disk. Left there, etcd writes to memory and the row
+# shows almost no disk I/O. Bind the etcd directory onto the persistent partition.
+kairos_persist_etcd_dir() { # distro
+  vm_run "$1" "set -e
+    sudo mkdir -p /usr/local/bench-etcd $ETCD_DIR
+    sudo mount --bind /usr/local/bench-etcd $ETCD_DIR
+    [ \"\$(sudo findmnt -n -o FSTYPE -T $ETCD_DIR)\" != overlay ]
+  " || die "$1: could not put $ETCD_DIR on the persistent partition — etcd would write to RAM"
+}
+
 phase_install() {
   local d=kairos cfg timeout="${BENCH_KAIROS_INSTALL_TIMEOUT:-900}"
   cfg="$(kairos_install_config)"
@@ -192,7 +203,8 @@ phase_install() {
     # the cluster is created. The config can go in first because Kairos leaves the
     # bundled unit inactive on the installed system until we enable it.
     case "$unit" in
-      k3s.service) etcd_standalone_install "$d"; k3s_use_standalone_etcd "$d" ;;
+      k3s.service) kairos_persist_etcd_dir "$d"
+                   etcd_standalone_install "$d"; k3s_use_standalone_etcd "$d" ;;
       *)           k0s_use_etcd "$d" ;;
     esac
   fi

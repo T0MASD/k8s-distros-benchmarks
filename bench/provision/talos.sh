@@ -35,9 +35,16 @@ talos_server_version() { # the tag the node reports for itself, e.g. v1.14.7
 
 # Kernel arguments for a metal install live in the *installer image*, built from
 # an Image Factory schematic (since 1.14 not in the machine config). console=ttyS0
-# makes an unbootable node diagnosable; talos.dashboard.disabled=1 is Sidero's own
-# deviation, and because it costs memory its state is recorded, not assumed.
-talos_kernel_args() { printf '%s' "${BENCH_TALOS_EXTRA_KERNEL_ARGS:-console=ttyS0,talos.dashboard.disabled=1}"; }
+# makes an unbootable node diagnosable. The dashboard stays on in the default
+# idle suite (that is how Talos ships) and is disabled in the etcd and load-only
+# suites; because it costs memory its state is recorded, not assumed.
+talos_kernel_args() {
+  local args=console=ttyS0
+  if [ "$DATASTORE" = etcd ] || [ "${BENCH_LOAD_ONLY:-0}" = 1 ]; then
+    args+=,talos.dashboard.disabled=1
+  fi
+  printf '%s' "${BENCH_TALOS_EXTRA_KERNEL_ARGS:-$args}"
+}
 
 talos_dashboard_state() { # kernel args (comma- or space-separated) -> on|off
   case " ${1//,/ } " in

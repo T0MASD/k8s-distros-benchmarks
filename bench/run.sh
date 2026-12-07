@@ -21,7 +21,7 @@
 # a variant label and report.py keeps them apart (publish with --variant default):
 #
 #   BENCH_OVERRIDE_TALOS_VERSION=v1.15.0-beta.0 bench/run.sh --distros=talos
-#   BENCH_TALOS_EXTRA_KERNEL_ARGS=console=ttyS0 bench/run.sh --distros=talos
+#   BENCH_TALOS_EXTRA_KERNEL_ARGS=console=ttyS0,talos.dashboard.disabled=1 bench/run.sh --distros=talos
 #
 # Method, fairness rules and known limits: bench/README.md.
 # ==============================================================================
@@ -50,7 +50,7 @@ for a in "$@"; do
     --quick) SETTLE_MINUTES=5; IDLE_MINUTES=15 ;;
     --datastore=*) DATASTORE="${a#*=}" ;;
     --load) LOAD=1 ;;
-    --load-only) LOAD=1; IDLE_MINUTES=0 ;;
+    --load-only) LOAD=1; IDLE_MINUTES=0; export BENCH_LOAD_ONLY=1 ;;
     -h|--help) usage 0 ;;
     *) die "unknown argument: $a" ;;
   esac

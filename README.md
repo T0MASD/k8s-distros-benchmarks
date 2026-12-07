@@ -27,7 +27,7 @@ kubeadm; 🏆 is the smallest in each column.
 ## Idle
 
 - **Talos uses the least memory and disk.**
-- **Kairos uses the least CPU and disk I/O.**
+- **Kairos uses the least CPU.**
 - **RKE2 and Canonical use ~70% more memory** than kubeadm and 60–80% more disk.
 
 Each distro on its own defaults (Talos with its dashboard on):
@@ -46,15 +46,32 @@ Every distro on etcd (Talos with its dashboard off):
 
 | distro | kubernetes | datastore | Memory | CPU | Disk I/O | Network | Disk used |
 |---|---|---|---|---|---|---|---|
-| kubeadm | v1.37.3 | etcd | 853.4 MiB | 1.52% | 124.2 MiB | 🏆 **3.4 MiB** | 3.8 GiB |
+| kubeadm | v1.37.3 | etcd | 853.4 MiB | 1.52% | 🏆 **124.2 MiB** | 🏆 **3.4 MiB** | 3.8 GiB |
 | talos | v1.37.3 | etcd | 🏆 **756.1 MiB** (−11%) | 2.05% (+35%) | 158.6 MiB (+28%) | 4.3 MiB (+27%) | 🏆 **1.3 GiB** (−67%) |
 | k3s | v1.37.3+k3s1 | etcd | 1.1 GiB (+32%) | 1.61% (+6%) | 240.7 MiB (+94%) | 3.7 MiB (+9%) | 3.7 GiB (−4%) |
 | k0s | v1.37.2+k0s | etcd | 897.6 MiB (+5%) | 1.74% (+15%) | 207.1 MiB (+67%) | 13.6 MiB (+296%) | 3.8 GiB (−2%) |
-| kairos | v1.37.2+k3s1 | etcd | 948.9 MiB (+11%) | 🏆 **1.40%** (−8%) | 🏆 **8.7 MiB** (−93%) | 4.0 MiB (+18%) | 3.9 GiB (+2%) |
+| kairos | v1.37.2+k3s1 | etcd | 939.1 MiB (+10%) | 🏆 **1.24%** (−18%) | 214.7 MiB (+73%) | 4.1 MiB (+19%) | 4.1 GiB (+7%) |
 | rke2 | v1.37.3+rke2r1 | etcd | 1.4 GiB (+67%) | 4.52% (+197%) | 339.6 MiB (+173%) | 5.7 MiB (+66%) | 7.0 GiB (+83%) |
 | canonical | v1.36.6 | etcd | 1.4 GiB (+73%) | 2.96% (+95%) | 365.1 MiB (+194%) | 16.5 MiB (+382%) | 6.0 GiB (+58%) |
 
 A fresh single-node cluster left alone for 60 minutes.
+
+## Pre-release: Talos v1.15.0-beta.1
+
+- **Idle CPU drops by about a third** compared with v1.14.7; memory and disk are unchanged.
+- **Under load it behaves the same** as v1.14.7.
+
+| test | Talos | Memory | CPU | Disk I/O | Network | Disk used |
+|---|---|---|---|---|---|---|
+| Idle, defaults (dashboard on) | v1.14.7 | 790.6 MiB | 2.55% | 125.8 MiB | 4.3 MiB | 1.3 GiB |
+| | **v1.15.0-beta.1** | 788.9 MiB | 1.58% | 159.8 MiB | 4.3 MiB | 1.3 GiB |
+| Idle, dashboard off | v1.14.7 | 756.1 MiB | 2.05% | 158.6 MiB | 4.3 MiB | 1.3 GiB |
+| | **v1.15.0-beta.1** | 751.4 MiB | 1.38% | 123.5 MiB | 7.1 MiB | 1.3 GiB |
+| Under load, dashboard off | v1.14.7 | 1.2 GiB | 4.78% | 27.0 MiB | 4.4 MiB | 1.3 GiB |
+| | **v1.15.0-beta.1** | 1.2 GiB | 4.84% | 32.1 MiB | 4.9 MiB | 1.3 GiB |
+
+One run each, same VM and Kubernetes v1.37.3. Kept apart from the main tables until
+v1.15.0 is released.
 
 ## What is compared
 
