@@ -14,12 +14,14 @@ identical 2 vCPU / 4 GB / 20 GB VM with its own defaults, measured with
 | distro | kubernetes | datastore | Memory | CPU | Disk I/O | Network | Disk used | Load avg | All Ready | p95 pod-ready | Pods |
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | kubeadm | v1.37.3 | etcd | 1.23 GiB | 🏆 **4.09%** | 72.5 MiB | 36.9 MiB | 3.84 GiB | 🏆 **0.10** | 🏆 **5.0 s** | 🏆 **4.0 s** | 49 |
-| talos | v1.37.3 | etcd | 🏆 **1.21 GiB** (−2%) | 4.78% (+17%) | 🏆 **27.0 MiB** (−63%) | 🏆 **4.4 MiB** (−88%) | 🏆 **1.26 GiB** (−67%) | 0.43 (+321%) | 6.0 s (+20%) | 5.0 s (+25%) | 49 |
+| talos* | v1.37.3 | etcd | 🏆 **1.21 GiB** (−2%) | 4.78% (+17%) | 🏆 **27.0 MiB** (−63%) | 🏆 **4.4 MiB** (−88%) | 🏆 **1.26 GiB** (−67%) | 0.43 (+321%) | 6.0 s (+20%) | 5.0 s (+25%) | 49 |
 | k3s | v1.37.3+k3s1 | etcd | 1.52 GiB (+24%) | 5.80% (+42%) | 89.3 MiB (+23%) | 38.1 MiB (+3%) | 3.69 GiB (−4%) | 0.28 (+175%) | 🏆 **5.0 s** (+0%) | 🏆 **4.0 s** (+0%) | 49 |
 | k0s | v1.37.2+k0s | sqlite | 1.27 GiB (+4%) | 5.39% (+32%) | 71.4 MiB (−1%) | 35.5 MiB (−4%) | 3.65 GiB (−5%) | 1.24 (+1104%) | 6.0 s (+20%) | 🏆 **4.0 s** (+0%) | 49 |
 | kairos | v1.37.2+k3s1 | sqlite | 1.34 GiB (+9%) | 5.53% (+35%) | 102.6 MiB (+42%) | 38.0 MiB (+3%) | 3.95 GiB (+3%) | 0.83 (+703%) | 6.0 s (+20%) | 5.0 s (+25%) | 49 |
 | rke2 | v1.37.3+rke2r1 | etcd | 1.81 GiB (+48%) | 7.67% (+87%) | 101.9 MiB (+41%) | 58.7 MiB (+59%) | 6.98 GiB (+82%) | 0.65 (+533%) | 8.0 s (+60%) | 8.0 s (+100%) | 49 |
 | canonical | v1.36.6 | etcd | 1.92 GiB (+56%) | 7.33% (+79%) | 105.6 MiB (+46%) | 42.5 MiB (+15%) | 6.03 GiB (+57%) | 0.82 (+692%) | 10.0 s (+100%) | 9.0 s (+125%) | 49 |
+
+\* Talos dashboard disabled.
 
 49 `pause` pods started at once, measured for 10 minutes. Percentages are against
 kubeadm; 🏆 is the smallest in each column.
@@ -30,7 +32,7 @@ kubeadm; 🏆 is the smallest in each column.
 - **Kairos uses the least CPU.**
 - **RKE2 and Canonical use ~70% more memory** than kubeadm and 60–80% more disk.
 
-Each distro on its own defaults (Talos with its dashboard on):
+Each distro on its own defaults:
 
 | distro | kubernetes | datastore | Memory | CPU | Disk I/O | Network | Disk used |
 |---|---|---|---|---|---|---|---|
@@ -42,17 +44,19 @@ Each distro on its own defaults (Talos with its dashboard on):
 | rke2 | v1.37.3+rke2r1 | etcd | 1.38 GiB (+68%) | 4.07% (+168%) | 352.8 MiB (+212%) | 5.8 MiB (+71%) | 6.99 GiB (+83%) |
 | canonical | v1.36.6 | etcd | 1.41 GiB (+71%) | 2.78% (+83%) | 390.7 MiB (+246%) | 16.5 MiB (+381%) | 6.05 GiB (+58%) |
 
-Every distro on etcd (Talos with its dashboard off):
+Every distro on etcd:
 
 | distro | kubernetes | datastore | Memory | CPU | Disk I/O | Network | Disk used |
 |---|---|---|---|---|---|---|---|
 | kubeadm | v1.37.3 | etcd | 853.4 MiB | 1.52% | 🏆 **124.2 MiB** | 🏆 **3.4 MiB** | 3.83 GiB |
-| talos | v1.37.3 | etcd | 🏆 **756.1 MiB** (−11%) | 2.05% (+35%) | 158.6 MiB (+28%) | 4.3 MiB (+27%) | 🏆 **1.27 GiB** (−67%) |
+| talos* | v1.37.3 | etcd | 🏆 **756.1 MiB** (−11%) | 2.05% (+35%) | 158.6 MiB (+28%) | 4.3 MiB (+27%) | 🏆 **1.27 GiB** (−67%) |
 | k3s | v1.37.3+k3s1 | etcd | 1.10 GiB (+32%) | 1.61% (+6%) | 240.7 MiB (+94%) | 3.7 MiB (+9%) | 3.69 GiB (−4%) |
 | k0s | v1.37.2+k0s | etcd | 897.6 MiB (+5%) | 1.74% (+15%) | 207.1 MiB (+67%) | 13.6 MiB (+296%) | 3.76 GiB (−2%) |
 | kairos | v1.37.2+k3s1 | etcd | 939.1 MiB (+10%) | 🏆 **1.24%** (−18%) | 214.7 MiB (+73%) | 4.1 MiB (+19%) | 4.08 GiB (+7%) |
 | rke2 | v1.37.3+rke2r1 | etcd | 1.39 GiB (+67%) | 4.52% (+197%) | 339.6 MiB (+173%) | 5.7 MiB (+66%) | 6.99 GiB (+83%) |
 | canonical | v1.36.6 | etcd | 1.45 GiB (+73%) | 2.96% (+95%) | 365.1 MiB (+194%) | 16.5 MiB (+382%) | 6.04 GiB (+58%) |
+
+\* Talos dashboard disabled.
 
 A fresh single-node cluster left alone for 60 minutes.
 
