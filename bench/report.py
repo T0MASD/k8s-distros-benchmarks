@@ -82,11 +82,12 @@ def human_bytes(n: float | None) -> str:
     v = float(n)
     if abs(v) < 1024:
         return f"{int(v)} B"
-    for u in ("KiB", "MiB", "GiB"):
+    for u in ("KiB", "MiB"):
         v /= 1024.0
         if abs(v) < 1024:
             return f"{v:.1f} {u}"
-    return f"{v / 1024.0:.1f} TiB"
+    v /= 1024.0  # two decimals from GiB up: 1.23 and 1.20 must not both read "1.2"
+    return f"{v:.2f} GiB" if abs(v) < 1024 else f"{v / 1024.0:.2f} TiB"
 
 
 def fmt(kind: str, value: float | None) -> str:

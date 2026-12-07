@@ -348,7 +348,7 @@ printf '%s' "$md" | grep -q '\*\*1\.00%\*\*' || die "selftest: the smallest CPU 
 printf '%s' "$md" | grep -q '\*\*6\.0 s\*\*' || die "selftest: the fastest All-Ready was not bolded"
 printf '%s' "$md" | grep -q '\*\*4\.0 s\*\*' \
   && die "selftest: a timed-out row won a latency column — its number is a floor, not a latency"
-printf '%s' "$md" | grep -q '\*\*10\.0 GiB\*\*' \
+printf '%s' "$md" | grep -q '\*\*10\.00 GiB\*\*' \
   && die "selftest: Filesystem is a partition size, not a result — it must never be ranked"
 printf '%s' "$md" | grep -q '\*\*1 B\*\*\|\*\*0\.50\*\*\|\*\*9\*\*' \
   && die "selftest: uniform columns and Pods were highlighted — bold there says nothing"
