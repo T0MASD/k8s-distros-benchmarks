@@ -1,8 +1,7 @@
 # shellcheck shell=bash
-# Canonical Kubernetes — the k8s snap. Bootstrap then wait for readiness.
-# Its own docs recommend 8 GB of RAM; we keep the blog's 4096 MB so the rows
-# stay comparable, which is why this leg is the one most likely to need more
-# memory if it never reaches Ready (see bench/README.md).
+# Canonical Kubernetes — the k8s snap. Its docs recommend 8 GB of RAM; it gets
+# the blog's 4096 MB like every other row, so this is the leg most likely to
+# need more memory if it never reaches Ready (see bench/README.md).
 guest_kubectl() { printf 'k8s kubectl'; }
 
 phase_pre() {
@@ -11,12 +10,10 @@ phase_pre() {
 
 phase_install() {
   local d=canonical
-  # The install is its own step, because its failure means something completely
-  # different from a bootstrap failure: Canonical names the k8s snap's tracks
-  # "<minor>-classic" and does not publish every minor at every risk, so a channel
-  # that looks right can simply not exist. bench/resolve-versions.sh queries the
-  # store for the real list; CANONICAL_K8S_RISK in versions.conf is how you accept
-  # candidate rather than measuring a minor behind the pin.
+  # The install is its own step because its failure means something different
+  # from a bootstrap failure: the snap's tracks are "<minor>-classic" and not
+  # every minor exists at every risk. resolve-versions.sh asks the store which
+  # do; CANONICAL_K8S_RISK in versions.conf accepts candidate instead.
   vm_run "$d" "set -e; snap install k8s --classic --channel=${CANONICAL_K8S_CHANNEL}" \
     || die "$d: 'snap install k8s --channel=${CANONICAL_K8S_CHANNEL}' failed — Canonical's tracks are <minor>-classic and not every minor exists at every risk (bench/resolve-versions.sh --print shows where the channel came from)"
   vm_run "$d" "set -e

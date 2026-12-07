@@ -69,8 +69,7 @@ kubeadm pays, so k3s is not the one row measured for free — and k3s joins it a
 external datastore. Rows carry proof, not claims: the probe sees the second binary
 (`ETCD_PROC`/`ETCD_BIN`) ⇒ plain `etcd`; a lone 2379 listener ⇒ `etcd (embedded)`;
 `--cluster-init` in a server's argv ⇒ `etcd (embedded)`, decisive; a SQLite database
-left on disk kills the leg before the window. The old `--cluster-init` rows are in
-`bench/results/archive/`, kept but never averaged.
+left on disk kills the leg before the window.
 
 Three properties this is built to enforce:
 

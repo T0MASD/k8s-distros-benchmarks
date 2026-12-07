@@ -13,7 +13,7 @@
 #   bench/fetch-images.sh --force         # re-download
 # ==============================================================================
 set -euo pipefail
-. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib.sh"
 
 require_versions
 need_cmd curl jq qemu-img
@@ -37,7 +37,7 @@ mkdir -p "$IMAGES_DIR"
 min_size() { printf '1000000'; }
 
 expected_size() { # url -> bytes from Content-Length, 0 if the server hides it
-  curl -sIL --max-time "${FETCH_HEAD_TIMEOUT:-60}" "$url" 2>/dev/null \
+  curl -sIL --max-time "${FETCH_HEAD_TIMEOUT:-60}" "$1" 2>/dev/null \
     | tr -d '\r' | awk 'tolower($1)=="content-length:" && $2+0 > 0 {v=$2} END {print v+0}'
 }
 

@@ -2,8 +2,7 @@
 
 Which Kubernetes distribution uses the fewest resources? Seven distros, each on an
 identical 2 vCPU / 4 GB / 20 GB VM with its own defaults, measured with
-`node_exporter` + Prometheus. Method follows the [Sidero Labs blog
-post](https://www.siderolabs.com/blog/which-kubernetes-is-the-smallest).
+`node_exporter` + Prometheus.
 
 ## Under load
 
@@ -14,11 +13,11 @@ post](https://www.siderolabs.com/blog/which-kubernetes-is-the-smallest).
 
 | distro | kubernetes | datastore | Memory | CPU | Disk I/O | Network | Disk used | Load avg | All Ready | p95 pod-ready | Pods |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| kubeadm | v1.37.3 | etcd (static pod) | 1.2 GiB | 🏆 **4.09%** | 72.5 MiB | 36.9 MiB | 3.8 GiB | 🏆 **0.10** | 🏆 **5.0 s** | 🏆 **4.0 s** | 49 |
-| talos | v1.37.3 | etcd (appliance service) | 🏆 **1.2 GiB** (−2%) | 4.78% (+17%) | 🏆 **27.0 MiB** (−63%) | 🏆 **4.4 MiB** (−88%) | 🏆 **1.3 GiB** (−67%) | 0.43 (+321%) | 6.0 s (+20%) | 5.0 s (+25%) | 49 |
+| kubeadm | v1.37.3 | etcd | 1.2 GiB | 🏆 **4.09%** | 72.5 MiB | 36.9 MiB | 3.8 GiB | 🏆 **0.10** | 🏆 **5.0 s** | 🏆 **4.0 s** | 49 |
+| talos | v1.37.3 | etcd | 🏆 **1.2 GiB** (−2%) | 4.78% (+17%) | 🏆 **27.0 MiB** (−63%) | 🏆 **4.4 MiB** (−88%) | 🏆 **1.3 GiB** (−67%) | 0.43 (+321%) | 6.0 s (+20%) | 5.0 s (+25%) | 49 |
 | k3s | v1.37.3+k3s1 | etcd | 1.5 GiB (+24%) | 5.80% (+42%) | 89.3 MiB (+23%) | 38.1 MiB (+3%) | 3.7 GiB (−4%) | 0.28 (+175%) | 🏆 **5.0 s** (+0%) | 🏆 **4.0 s** (+0%) | 49 |
-| k0s | v1.37.2+k0s | sqlite (kine) | 1.3 GiB (+4%) | 5.39% (+32%) | 71.4 MiB (−1%) | 35.5 MiB (−4%) | 3.7 GiB (−5%) | 1.24 (+1104%) | 6.0 s (+20%) | 🏆 **4.0 s** (+0%) | 49 |
-| kairos | v1.37.2+k3s1 | sqlite (kine) | 1.3 GiB (+9%) | 5.53% (+35%) | 102.6 MiB (+42%) | 38.0 MiB (+3%) | 3.9 GiB (+3%) | 0.83 (+703%) | 6.0 s (+20%) | 5.0 s (+25%) | 49 |
+| k0s | v1.37.2+k0s | sqlite | 1.3 GiB (+4%) | 5.39% (+32%) | 71.4 MiB (−1%) | 35.5 MiB (−4%) | 3.7 GiB (−5%) | 1.24 (+1104%) | 6.0 s (+20%) | 🏆 **4.0 s** (+0%) | 49 |
+| kairos | v1.37.2+k3s1 | sqlite | 1.3 GiB (+9%) | 5.53% (+35%) | 102.6 MiB (+42%) | 38.0 MiB (+3%) | 3.9 GiB (+3%) | 0.83 (+703%) | 6.0 s (+20%) | 5.0 s (+25%) | 49 |
 | rke2 | v1.37.3+rke2r1 | etcd | 1.8 GiB (+48%) | 7.67% (+87%) | 101.9 MiB (+41%) | 58.7 MiB (+59%) | 7.0 GiB (+82%) | 0.65 (+533%) | 8.0 s (+60%) | 8.0 s (+100%) | 49 |
 | canonical | v1.36.6 | etcd | 1.9 GiB (+56%) | 7.33% (+79%) | 105.6 MiB (+46%) | 42.5 MiB (+15%) | 6.0 GiB (+57%) | 0.82 (+692%) | 10.0 s (+100%) | 9.0 s (+125%) | 49 |
 
@@ -31,24 +30,24 @@ kubeadm; 🏆 is the smallest in each column.
 - **Kairos uses the least CPU and disk I/O.**
 - **RKE2 and Canonical use ~70% more memory** than kubeadm and 60–80% more disk.
 
-Each distro on its own defaults:
+Each distro on its own defaults (Talos with its dashboard on):
 
 | distro | kubernetes | datastore | Memory | CPU | Disk I/O | Network | Disk used |
 |---|---|---|---|---|---|---|---|
-| kubeadm | v1.37.3 | etcd (static pod) | 842.9 MiB | 1.52% | 112.9 MiB | 🏆 **3.4 MiB** | 3.8 GiB |
-| talos | v1.37.3 | etcd (appliance service) | 🏆 **753.8 MiB** (−11%) | 2.09% (+38%) | 121.7 MiB (+8%) | 4.3 MiB (+27%) | 🏆 **1.3 GiB** (−67%) |
+| kubeadm | v1.37.3 | etcd | 842.9 MiB | 1.52% | 112.9 MiB | 🏆 **3.4 MiB** | 3.8 GiB |
+| talos | v1.37.3 | etcd | 🏆 **790.6 MiB** (−6%) | 2.55% (+68%) | 125.8 MiB (+11%) | 4.3 MiB (+27%) | 🏆 **1.3 GiB** (−67%) |
 | k3s | v1.37.3+k3s1 | etcd | 1.1 GiB (+33%) | 1.61% (+6%) | 240.7 MiB (+113%) | 3.7 MiB (+9%) | 3.7 GiB (−4%) |
-| k0s | v1.37.2+k0s | sqlite (kine) | 848.6 MiB (+1%) | 1.70% (+12%) | 192.5 MiB (+70%) | 13.6 MiB (+296%) | 3.7 GiB (−4%) |
-| kairos | v1.37.2+k3s1 | sqlite (kine) | 890.3 MiB (+6%) | 🏆 **1.13%** (−26%) | 🏆 **106.7 MiB** (−6%) | 4.2 MiB (+23%) | 3.9 GiB (+3%) |
+| k0s | v1.37.2+k0s | sqlite | 848.6 MiB (+1%) | 1.70% (+12%) | 192.5 MiB (+70%) | 13.6 MiB (+296%) | 3.7 GiB (−4%) |
+| kairos | v1.37.2+k3s1 | sqlite | 890.3 MiB (+6%) | 🏆 **1.13%** (−26%) | 🏆 **106.7 MiB** (−6%) | 4.2 MiB (+23%) | 3.9 GiB (+3%) |
 | rke2 | v1.37.3+rke2r1 | etcd | 1.4 GiB (+68%) | 4.07% (+168%) | 352.8 MiB (+212%) | 5.8 MiB (+71%) | 7.0 GiB (+83%) |
 | canonical | v1.36.6 | etcd | 1.4 GiB (+71%) | 2.78% (+83%) | 390.7 MiB (+246%) | 16.5 MiB (+381%) | 6.0 GiB (+58%) |
 
-Every distro on etcd (the blog's comparison):
+Every distro on etcd (Talos with its dashboard off):
 
 | distro | kubernetes | datastore | Memory | CPU | Disk I/O | Network | Disk used |
 |---|---|---|---|---|---|---|---|
-| kubeadm | v1.37.3 | etcd (static pod) | 853.4 MiB | 1.52% | 124.2 MiB | 🏆 **3.4 MiB** | 3.8 GiB |
-| talos | v1.37.3 | etcd (appliance service) | 🏆 **756.1 MiB** (−11%) | 2.05% (+35%) | 158.6 MiB (+28%) | 4.3 MiB (+27%) | 🏆 **1.3 GiB** (−67%) |
+| kubeadm | v1.37.3 | etcd | 853.4 MiB | 1.52% | 124.2 MiB | 🏆 **3.4 MiB** | 3.8 GiB |
+| talos | v1.37.3 | etcd | 🏆 **756.1 MiB** (−11%) | 2.05% (+35%) | 158.6 MiB (+28%) | 4.3 MiB (+27%) | 🏆 **1.3 GiB** (−67%) |
 | k3s | v1.37.3+k3s1 | etcd | 1.1 GiB (+32%) | 1.61% (+6%) | 240.7 MiB (+94%) | 3.7 MiB (+9%) | 3.7 GiB (−4%) |
 | k0s | v1.37.2+k0s | etcd | 897.6 MiB (+5%) | 1.74% (+15%) | 207.1 MiB (+67%) | 13.6 MiB (+296%) | 3.8 GiB (−2%) |
 | kairos | v1.37.2+k3s1 | etcd | 948.9 MiB (+11%) | 🏆 **1.40%** (−8%) | 🏆 **8.7 MiB** (−93%) | 4.0 MiB (+18%) | 3.9 GiB (+2%) |
@@ -62,7 +61,7 @@ A fresh single-node cluster left alone for 60 minutes.
 | distro | installed by | on |
 |---|---|---|
 | `kubeadm` | `kubeadm init` + Flannel | Ubuntu 24.04 |
-| `talos` | Image Factory installer, `talosctl apply-config`, `bootstrap` | Talos (dashboard off — Sidero's own deviation) |
+| `talos` | Image Factory installer, `talosctl apply-config`, `bootstrap` | Talos |
 | `k3s` | official script, on the harness's own standalone etcd (`bench-etcd.service`) | Ubuntu 24.04 |
 | `k0s` | official script | Ubuntu 24.04 |
 | `rke2` | official script | Ubuntu 24.04 |
@@ -80,7 +79,7 @@ Details are in [bench/README.md](bench/README.md).
   recommends 8. k0s and Kairos trail by one patch release.
 - Each distro keeps its default CNI, which affects CPU and network.
 - Network numbers are only comparable within this harness (QEMU user-mode networking).
-- Talos runs with its dashboard off.
+- Talos keeps its dashboard on in the defaults table; it is off in the etcd and load tables.
 
 ## Run it
 
@@ -92,7 +91,7 @@ make bench-images        # golden base images, size + sha verified
 make bench-selftest      # no VMs: proves scrape -> query -> collect -> report
 make bench-quick         # short windows, ~3-4h — try this first
 make bench-suite         # as shipped, 60 idle minutes each, ~9-10h
-make bench-suite-etcd    # the blog's comparison: every node on etcd
+make bench-suite-etcd    # every node on etcd
 make bench-load-suite    # under load: 50 pinned pause pods, 10 min each, ~3.5h
 make bench-report        # the table, as percentages vs kubeadm
 make bench-report-etcd   # that table, and fail if any row is not on etcd
@@ -125,5 +124,3 @@ bench/                   lib.sh  vm.sh  provision.sh + provision/  collect.sh  l
 The Makefile also carries an older QEMU lab (`flatcar-*`, `fcos-*`, `kairos-*`,
 `nix-*`, `talos-*`, `microos-*`). Its images and keys are not in this repo, and the
 benchmark does not use it.
-
-The numbers here are this harness's own, not affiliated with or endorsed by Sidero Labs.

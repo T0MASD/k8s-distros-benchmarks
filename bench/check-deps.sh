@@ -39,7 +39,7 @@ echo
 echo "Benchmark"
 check docker docker "Prometheus + Grafana via bench/observe/docker-compose.yaml"
 check mkisofs genisoimage "cloud-init / Ignition seed ISOs"
-check python3 python3 "collect.sh time maths, report.py, selftest"
+check python3 python3 "load.sh timing, report.py, selftest"
 check ssh openssh "provisioning the Ubuntu and Kairos legs"
 check scp openssh
 check talosctl sidestreamTools.talos "drives the Talos leg from the host"
@@ -59,7 +59,7 @@ echo "Host"
 # loudly when a qcow2 runs out of room. But both failures arrive hours into a
 # suite, and "you needed 30 GB and had 8" is a bad thing to learn at 4am, so say
 # the numbers up front.
-lab_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+lab_dir="$(dirname "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")")"
 
 if [ -e /dev/kvm ]; then
   printf '  ok      %-16s %s\n' "/dev/kvm" "hardware virtualisation"

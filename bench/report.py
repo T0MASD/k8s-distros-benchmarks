@@ -1,46 +1,29 @@
 #!/usr/bin/env python3
 """Turn bench/results/*.json into the comparison table.
 
-Same framing as the Sidero Labs post: one baseline (kubeadm) and every other
-row expressed as a percentage of it, so "RKE2 is 150% heavier on memory" reads
-off the page. Numbers are averages/totals over the measured idle window. The
-smallest number in every measured column is bold: the table exists to answer
-"which distro is the smallest", so it says.
+Same framing as the Sidero Labs post: one baseline (kubeadm) and every other row
+as a percentage of it. Numbers are averages/totals over the measured window, and
+the smallest number in every measured column is marked: the table exists to
+answer "which distro is the smallest", so it says.
 
-    bench/report.py                       # text table vs kubeadm
+    bench/report.py                       # idle table, text, vs kubeadm
+    bench/report.py --load                # the load table (bench/load.sh rows)
+    bench/report.py --datastore etcd      # only etcd-backed rows: the blog's comparison
+    bench/report.py --variant default     # only the pinned configuration
     bench/report.py --baseline talos
-    bench/report.py --datastore etcd      # only the etcd-backed rows
-    bench/report.py --format markdown
-    bench/report.py --json
-    bench/report.py --run-id 20261204-113000
+    bench/report.py --format markdown     # or html, json
+    bench/report.py --run-id 20261204-113000,20261205-071059
 
-Multiple runs of the same distro are averaged, and the spread is shown, because
-a single idle hour on a shared host is not reproducible to the decimal — the
-blog says the same thing. Rows are keyed by distro *and* datastore, on purpose.
+Rows are keyed by (distro, datastore, variant), and idle and load rows never
+share a table. Runs with the same key are averaged; runs with different keys are
+never merged, because the result would describe a machine that never existed:
 
-Why the datastore is a column
------------------------------
-The blog's criteria are "control plane and etcd—or embedded etcd—on each node",
-and it says outright that "K3s with SQLite" was not tested because that is a
-different product with different trade-offs. Two of these distros do not meet
-that as shipped: k0s runs its API server against Kine over a SQLite file (its own
-config still prints "type: etcd"), and the k3s Kairos bundles has no
---cluster-init. Rather than pick one framing and let the reader assume the other,
-every row carries what its node was actually observed running
-(bench/provision.sh probes it; the label is not inferred from a flag), and:
-
-    bench/report.py --datastore etcd    -> the blog-faithful table
-    bench/report.py                     -> everything, mixed, and says so
-    bench/report.py --variant default   -> the pinned configuration only
-
-If a distro shows up twice — Kairos on SQLite and Kairos on etcd — both rows are
-printed. Averaging across them would be the one genuinely wrong thing to do.
-
-Variants are the same idea one level up: a Talos measured with the local dashboard
-running, or an overridden (unreleased) version, is a different machine from the one
-the lock pins. Those rows carry a variant label, appear as `talos·dashboard-on`, and
-are keyed separately so they can never be averaged with the pinned row. Publish with
---variant default. bench/run.sh BENCH_OVERRIDE_<KEY>=... produces them.
+  datastore  what the node was *observed* running (bench/provision.sh probes it).
+             The blog compares control planes on etcd, but k0s and the k3s that
+             Kairos bundles ship on SQLite behind Kine, so both show up as such.
+  variant    anything else that makes the node a different machine from the
+             pinned one: Talos with its dashboard on, an overridden version.
+             Shown as `talos·dashboard-on`.
 """
 from __future__ import annotations
 
@@ -52,47 +35,35 @@ import statistics
 import sys
 from collections import defaultdict
 
-IDLE_METRICS = [
+COMMON_METRICS = [
     ("mem_bytes", "Memory", "bytes"),
     ("cpu_percent", "CPU", "percent"),
     ("disk_io_bytes", "Disk I/O", "bytes"),
     ("net_bytes", "Network", "bytes"),
-    # Two disk numbers, because they answer different questions and only one of
-    # them is the blog's: bytes actually occupied by the install, and the size of
-    # the filesystems that hold it. On an immutable base the second can dwarf the
-    # first (Kairos reported 124 GB for a 6.4 GB install), so showing only one of
-    # them invites exactly the mistake the blog warned about.
     ("disk_used_bytes", "Disk used", "bytes"),
-    ("disk_size_bytes", "Filesystem", "bytes"),
 ]
-
-# The load table (bench/load.sh). Same Prometheus, same node_exporter, same
-# queries — only the window changes: from the last pod's Ready transition for
-# LOAD_WINDOW seconds, every distro alike. Filesystem size has no place here:
-# it is the idle table's "how much disk does a cluster take", and the load
-# window does not change it. The two latency columns are what a schedulable
-# cluster is actually judged on — how long the crowd took, and how long its
-# slowest tolerated member waited.
-LOAD_METRICS = [
-    ("mem_bytes", "Memory", "bytes"),
-    ("cpu_percent", "CPU", "percent"),
-    ("disk_io_bytes", "Disk I/O", "bytes"),
-    ("net_bytes", "Network", "bytes"),
-    ("disk_used_bytes", "Disk used", "bytes"),
+# Two disk numbers in the idle table because they answer different questions:
+# bytes the install occupies, and the size of the filesystems that hold it. On
+# an immutable base the second can dwarf the first (Kairos: 124 GB for a 6.4 GB
+# install), so showing only one invites the mistake the blog warned about.
+IDLE_METRICS = COMMON_METRICS + [("disk_size_bytes", "Filesystem", "bytes")]
+# The load table: same queries over the load window, plus what a schedulable
+# cluster is judged on — how long the crowd took, and its slowest tolerated member.
+LOAD_METRICS = COMMON_METRICS + [
     ("load1_avg", "Load avg", "raw"),
     ("apply_to_last_ready_seconds", "All Ready", "seconds"),
     ("p95_pod_ready_seconds", "p95 pod-ready", "seconds"),
     ("pods", "Pods", "count"),
 ]
+# These three columns come from a row's load block, not its metrics block.
+LATENCY_KEYS = ("apply_to_last_ready_seconds", "p95_pod_ready_seconds")
+LOAD_BLOCK_KEYS = LATENCY_KEYS + ("pods",)
 
-# Which set the module renders; main() switches it for --load. HEADERS/WIDTHS
-# are built from this at import, so keep the switch before main's first render.
+# The table being rendered; main() switches it to LOAD_METRICS for --load.
 METRICS = IDLE_METRICS
 
 ORDER = ["kubeadm", "talos", "k3s", "k0s", "kairos", "rke2", "canonical"]
 
-# Which table main() asked for; footer_notes reads it to append the load notes.
-LOAD_MODE = False
 
 def human_seconds(n: float | None) -> str:
     if n is None:
@@ -108,16 +79,17 @@ def human_seconds(n: float | None) -> str:
 def human_bytes(n: float | None) -> str:
     if n is None:
         return "—"
-    units = ["B", "KiB", "MiB", "GiB", "TiB"]
     v = float(n)
-    for u in units:
-        if abs(v) < 1024 or u == units[-1]:
-            return f"{v:.1f} {u}" if u != "B" else f"{int(v)} B"
+    if abs(v) < 1024:
+        return f"{int(v)} B"
+    for u in ("KiB", "MiB", "GiB"):
         v /= 1024.0
-    return f"{v:.1f} TiB"
+        if abs(v) < 1024:
+            return f"{v:.1f} {u}"
+    return f"{v / 1024.0:.1f} TiB"
 
 
-def fmt(metric: str, kind: str, value: float | None) -> str:
+def fmt(kind: str, value: float | None) -> str:
     if value is None:
         return "—"
     if kind == "percent":
@@ -150,20 +122,9 @@ def row_overrides(d: dict) -> list:
 
 def load(results_dir: str, run_id: str | None, want: list[str] | None,
          datastore: str, variant: str, phase: str = "idle") -> dict[tuple[str, str, str], list[dict]]:
-    """Group result files by (distro, datastore, variant).
-
-    Two keys, not one, because two things get a distro into two rows: what backs the
-    API (SQLite vs etcd) and everything else that makes it a different machine (the
-    dashboard running or not, an overridden version). One averaged "talos" row built
-    from a dashboard-on and a dashboard-off run would describe a machine that has
-    never existed, exactly like averaging SQLite with etcd.
-    """
+    """Group the result files that pass the filters by (distro, datastore, variant)."""
     by_key: dict[tuple[str, str, str], list[dict]] = defaultdict(list)
-    # Comma-separated because a published table can legitimately span suites: when
-    # k3s and Kairos were re-measured on a standalone etcd, the honest blog-faithful
-    # table is the old one *plus* those two new rows, and pinning a single run id
-    # would silently drop them. Same discipline still applies: --require-datastore
-    # gates the whole result, and the footer names every run id that contributed.
+    # comma-separated: a published table can span suites (a re-measured row or two)
     run_ids = [s.strip() for s in run_id.split(",")] if run_id else None
     paths = sorted(glob.glob(os.path.join(results_dir, "*.json")))
     for p in paths:
@@ -175,9 +136,7 @@ def load(results_dir: str, run_id: str | None, want: list[str] | None,
             continue
         if "metrics" not in d:
             continue
-        # A phase is a different question about the same machine, not a variant of
-        # it: idle rows and load rows share key and columns and must never share a
-        # table. Rows written before phases existed are idle rows.
+        # rows written before phases (or variants) existed are idle, default rows
         if d.get("phase", "idle") != phase:
             continue
         if run_ids and d.get("run_id") not in run_ids:
@@ -196,12 +155,18 @@ def load(results_dir: str, run_id: str | None, want: list[str] | None,
     return by_key
 
 
+def load_metric_value(r: dict, key: str):
+    """One of the LOAD_BLOCK_KEYS, from a row's load block."""
+    ld = r.get("load") or {}
+    if key == "p95_pod_ready_seconds":
+        return (ld.get("pod_ready_seconds") or {}).get("p95")
+    return ld.get(key)
+
+
 def _cni_status(runs: list[dict]) -> str:
-    """Can this node run an ordinary pod? Two kinds of evidence, strongest first: a
-    load window that scheduled its whole burst *is* the demonstration, and it outranks
-    the canary — whose first version asked kubectl a question it could not answer and
-    returned "failed" on nodes that went on to schedule 49 pods in 5s. Only a row with
-    no yes from either source is called out."""
+    """Can this node run an ordinary pod? A load window that scheduled its whole
+    burst is the demonstration and outranks the provisioning canary; only a row
+    with no yes from either source is called out."""
     def scheduled(r: dict) -> bool:
         ld = r.get("load") or {}
         return bool(ld.get("pods")) and ld.get("pods_ready") == ld.get("pods") and not ld.get("timed_out")
@@ -216,33 +181,19 @@ def _cni_status(runs: list[dict]) -> str:
     return "unknown"
 
 
+def _stats(values: list) -> dict:
+    nums = [float(v) for v in values if isinstance(v, (int, float))]
+    if not nums:
+        return {"mean": None, "n": 0, "spread": None}
+    return {"mean": statistics.fmean(nums), "n": len(nums),
+            "spread": (max(nums) - min(nums)) if len(nums) > 1 else None}
+
+
 def aggregate(runs: list[dict]) -> dict:
-    """Average each metric over the runs of one distro+datastore, keep n and spread."""
-    out: dict[str, dict] = {}
-    for key, _, _ in METRICS:
-        vals = [r["metrics"].get(key) for r in runs]
-        vals = [float(v) for v in vals if isinstance(v, (int, float))]
-        if not vals:
-            out[key] = {"mean": None, "n": 0, "spread": None}
-            continue
-        out[key] = {
-            "mean": statistics.fmean(vals),
-            "n": len(vals),
-            "spread": (max(vals) - min(vals)) if len(vals) > 1 else None,
-        }
-    # The load columns live in each row's load block, not its metrics block. Fill their
-    # means from there, averaged across runs like everything else, so --format json and
-    # the completeness check do not call a value missing that the node reported and the
-    # table already prints.
-    for key, vals in (
-        ("apply_to_last_ready_seconds", [(r.get("load") or {}).get("apply_to_last_ready_seconds") for r in runs]),
-        ("p95_pod_ready_seconds", [((r.get("load") or {}).get("pod_ready_seconds") or {}).get("p95") for r in runs]),
-        ("pods", [(r.get("load") or {}).get("pods") for r in runs]),
-    ):
-        nums = [float(v) for v in vals if isinstance(v, (int, float))]
-        out[key] = ({"mean": statistics.fmean(nums), "n": len(nums),
-                     "spread": (max(nums) - min(nums)) if len(nums) > 1 else None}
-                    if nums else {"mean": None, "n": 0, "spread": None})
+    """Average each metric over the runs of one row key; keep n and spread."""
+    out = {key: _stats([r["metrics"].get(key) for r in runs]) for key, _, _ in METRICS}
+    for key in LOAD_BLOCK_KEYS:
+        out[key] = _stats([load_metric_value(r, key) for r in runs])
     versions = runs[0].get("versions", {}) or {}
     # continuity is per run: the worst coverage of any run, and whether any of
     # them caught a reboot. Both decide whether a row is usable at all.
@@ -250,9 +201,6 @@ def aggregate(runs: list[dict]) -> dict:
     covs = [c.get("up_coverage") for c in conts if isinstance(c.get("up_coverage"), (int, float))]
     ds = runs[0].get("datastore") or {}
     obs = runs[0].get("observers") or {}
-    # One row is one distro+datastore, so every run inside it should agree; if it
-    # does not, something re-ran a leg under a different mode and the pair key
-    # above has already failed to catch it. Say so instead of averaging quietly.
     labels = {row_datastore(r) for r in runs}
     return {
         "metrics": out,
@@ -262,13 +210,10 @@ def aggregate(runs: list[dict]) -> dict:
         "observers": obs,
         "datastore_detail": ds.get("detail"),
         "datastore_mode": ds.get("mode") or "default",
-        # unverified = the probe could not see anything and the label is only what
-        # the harness expected, which is a claim, not an observation
+        # unverified = the label is what the harness expected, not what a probe saw
         "datastore_verified": bool(ds) and not ds.get("mismatch") and ds.get("probed", True) is not False,
         "datastore_probed": ds.get("probed", True) is not False,
         "datastore_mismatch": bool(ds.get("mismatch")),
-        # Everything a reader needs to know to call this row a different machine from
-        # the plain one: the variant label, and the artifact overrides behind it.
         "variant": row_variant(runs[0]),
         "overrides": sorted({o for r in runs for o in row_overrides(r)}),
         "talos": (runs[0].get("vm") or {}).get("talos"),
@@ -278,13 +223,7 @@ def aggregate(runs: list[dict]) -> dict:
         "base_image": versions.get("base_image"),
         "etcd_version": versions.get("etcd"),
         "kernel": runs[0].get("kernel") or "—",
-        # Did this node ever run an ordinary pod? Two sources, strongest first: a load
-        # window that scheduled its whole burst IS the demonstration, and it outranks
-        # the canary — whose first version asked kubectl a question it could not answer
-        # and reported "failed" on nodes that then scheduled 49 pods without trouble.
-        # Only when neither says yes is the row called out.
         "cni": _cni_status(runs),
-        # the load block, for the load table's extra columns and footnotes
         "load": (runs[0].get("load") or {}),
         "cpus": (runs[0].get("vm") or {}).get("cpus"),
         "memory_mb": (runs[0].get("vm") or {}).get("memory_mb"),
@@ -358,7 +297,7 @@ def footer_notes(rows: dict[str, dict], baseline: str, base: dict | None,
     shape = next(iter(rows.values()), {})
     if shape.get("cpus") and shape.get("memory_mb"):
         lines.append(f"every VM: {shape['cpus']} vCPU / {shape['memory_mb']} MB RAM, "
-                     f"{shape.get('window_min')}m {'load' if LOAD_MODE else 'idle'} window")
+                     f"{shape.get('window_min')}m {'load' if METRICS is LOAD_METRICS else 'idle'} window")
 
     # The datastore line is the one that decides whether this table is the blog's
     # comparison or something looser, so it is stated even when it is tidy.
@@ -424,7 +363,7 @@ def footer_notes(rows: dict[str, dict], baseline: str, base: dict | None,
     # is a real possibility and a node_exporter change moves metric names, which
     # moves columns — two rows measured by two different collectors are not one
     # comparison, and the table should admit that rather than hide it.
-    if LOAD_MODE:
+    if METRICS is LOAD_METRICS:
         digests = sorted({d for r in rows.values() for d in ((r.get("load") or {}).get("image_digests") or [])})
         images = sorted({(r.get("load") or {}).get("image") for r in rows.values() if (r.get("load") or {}).get("image")})
         lines.append("load table: pods applied at once after an untimed warmup pod; the window starts at the "
@@ -517,7 +456,6 @@ def footer_notes(rows: dict[str, dict], baseline: str, base: dict | None,
 # artifact of the harness, not a result.
 MARK_ON, MARK_OFF = "\x01", "\x02"          # renderers translate; they never print
 HIGHLIGHT_SKIP = {"disk_size_bytes", "pods"}
-LATENCY_KEYS = ("apply_to_last_ready_seconds", "p95_pod_ready_seconds")
 
 
 def column_winners(rows: dict[str, dict]) -> dict[str, set[str]]:
@@ -552,60 +490,53 @@ def _marked(text: str) -> str:
     return MARK_ON + text + MARK_OFF
 
 
-def cells(r: dict, base: dict | None, sep: str = " ", wins: dict[str, set[str]] | None = None) -> list[str]:
-    wins = wins or {}
+# How etcd or SQLite is hosted is in the footer notes; the column says which it is.
+PLAIN_DATASTORE = {"etcd (static pod)": "etcd", "etcd (appliance service)": "etcd",
+                   "sqlite (kine)": "sqlite"}
+
+
+def cells(r: dict, base: dict | None, sep: str, wins: dict[str, set[str]]) -> list[str]:
     label = row_label(r)
-    out = [label, str(r["kubernetes"]), r["datastore"]]
+    out = [label, str(r["kubernetes"]), PLAIN_DATASTORE.get(r["datastore"], r["datastore"])]
     for key, _, kind in METRICS:
-        if key in LATENCY_KEYS + ("pods",):
-            out.append(load_cell(r, key, base, win=label in wins.get(key, ())))
+        win = label in wins.get(key, ())
+        if key in LOAD_BLOCK_KEYS:
+            out.append(load_cell(r, key, base, sep, win))
             continue
         v = r["metrics"][key]["mean"]
         b = base["metrics"][key]["mean"] if base else None
-        txt = fmt(key, kind, v)
-        if label in wins.get(key, ()):
-            txt = _marked(txt)
-        out.append(txt + pct(v, b).replace(" (", sep + "("))
+        txt = fmt(kind, v)
+        out.append((_marked(txt) if win else txt) + pct(v, b).replace(" (", sep + "("))
     return out
 
 
-HEADERS = ["distro", "kubernetes", "datastore"] + [label for _, label, _ in METRICS]
-# 16 for kubernetes: v1.37.3+k3s1 is 14 chars and at 15 the next cell butts up
-# against it. 20 for datastore: "etcd (k0s-managed)" is 18.
-WIDTHS = [10, 16, 20] + [18] * len(METRICS)
-
-
-def load_metric_value(r: dict, key: str):
+def load_cell(r: dict, key: str, base: dict | None, sep: str, win: bool) -> str:
+    """The latency and pod-count columns. A timed-out row gets no percentage and
+    no highlight: its latency is a floor, not a result."""
     ld = r.get("load") or {}
-    pr = ld.get("pod_ready_seconds") or {}
-    if key == "apply_to_last_ready_seconds":
-        return ld.get("apply_to_last_ready_seconds")
-    if key == "p95_pod_ready_seconds":
-        return pr.get("p95")
-    if key == "pods":
-        return ld.get("pods")
-    return None
-
-
-def load_cell(r: dict, key: str, base: dict | None, win: bool = False) -> str:
-    """The three latency/count columns. Percentages against a baseline that timed
-    out would compare two failures, so they are refused, not computed."""
     v = load_metric_value(r, key)
-    b = load_metric_value(base, key) if base else None
+    late = " (timed out)" if ld.get("timed_out") else ""
     if key == "pods":
-        ready = (r.get("load") or {}).get("pods_ready")
-        txt = "—" if v is None else (f"{v}/{ready}" if ready != v else str(v))
-        return txt + (" (timed out)" if (r.get("load") or {}).get("timed_out") else "")
-    txt = human_seconds(v) if isinstance(v, (int, float)) else "—"
-    if (r.get("load") or {}).get("timed_out"):
-        return txt + " (timed out)"
-    if win and txt != "—":
-        txt = _marked(txt)
-    if isinstance(v, (int, float)) and isinstance(b, (int, float)) and b > 0:
-        pct = (v - b) / b * 100.0
-        sign = "+" if pct >= 0 else ""
-        txt += f"<br>({sign}{pct:.0f}%)"
-    return txt
+        ready = ld.get("pods_ready")
+        return ("—" if v is None else (f"{v}/{ready}" if ready != v else str(v))) + late
+    if not isinstance(v, (int, float)):
+        return "—" + late
+    txt = human_seconds(v)
+    if late:
+        return txt + late
+    b = load_metric_value(base, key) if base else None
+    if not isinstance(b, (int, float)) or b <= 0:
+        b = None
+    return (_marked(txt) if win else txt) + pct(v, b).replace(" (", sep + "(")
+
+
+def headers() -> list[str]:
+    return ["distro", "kubernetes", "datastore"] + [label for _, label, _ in METRICS]
+
+
+def widths() -> list[int]:
+    # 16 for kubernetes: v1.37.3+k3s1 is 14 chars. 20 for datastore: "etcd (k0s-managed)" is 18.
+    return [10, 16, 20] + [18] * len(METRICS)
 
 
 def table_rows(rows: dict[str, dict], baseline: str, sep: str) -> tuple[list[str], list[list[str]], dict | None]:
@@ -615,7 +546,7 @@ def table_rows(rows: dict[str, dict], baseline: str, sep: str) -> tuple[list[str
     base = baseline_row(rows, baseline)
     wins = column_winners(rows)
     body = [cells(r, base, sep=sep, wins=wins) for r in sorted(rows.values(), key=row_sort_key)]
-    return HEADERS, body, base
+    return headers(), body, base
 
 
 def render_text(rows: dict[str, dict], baseline: str, datastore_filter: str | None = None) -> str:
@@ -632,8 +563,8 @@ def render_text(rows: dict[str, dict], baseline: str, datastore_filter: str | No
                  if marked else plain)
         return shown + " " * max(0, w - len(plain))
 
-    lines = ["".join(pad(h, w) for h, w in zip(headers, WIDTHS)).rstrip(), "-" * 80]
-    lines += ["".join(pad(c, w) for c, w in zip(row, WIDTHS)).rstrip() for row in body]
+    lines = ["".join(pad(h, w) for h, w in zip(headers, widths())).rstrip(), "-" * 80]
+    lines += ["".join(pad(c, w) for c, w in zip(row, widths())).rstrip() for row in body]
     lines.append("")
     lines += footer_notes(rows, baseline, base, datastore_filter, marked=marked)
     return "\n".join(lines)
@@ -694,13 +625,9 @@ def main() -> int:
                          "also show variant rows, or an exact variant label")
     args = ap.parse_args()
 
-    global METRICS, HEADERS, WIDTHS
-    global LOAD_MODE
+    global METRICS
     if args.load:
-        LOAD_MODE = True
         METRICS = LOAD_METRICS
-        HEADERS = ["distro", "kubernetes", "datastore"] + [label for _, label, _ in LOAD_METRICS]
-        WIDTHS = [10, 16, 20] + [18] * len(LOAD_METRICS)
 
     want = [d.strip() for d in args.distros.split(",")] if args.distros else None
     raw = load(args.results, args.run_id, want, args.datastore, args.variant,
@@ -714,7 +641,6 @@ def main() -> int:
         print(f"no results{hint} — run: make bench-suite"
               + (" (or bench/run.sh --load-only for load rows)" if args.load else ""), file=sys.stderr)
         return 1
-    # Key includes the variant: two rows of one distro must stay addressable apart.
     rows = {f"{k[0]}|{k[1]}|{k[2]}": aggregate(runs) for k, runs in raw.items()}
 
     if args.require_datastore:
@@ -727,12 +653,9 @@ def main() -> int:
 
     if args.format == "json":
         print(json.dumps(rows, indent=2, sort_keys=True))
-    elif args.format == "markdown":
-        print(render_markdown(rows, args.baseline, args.datastore))
-    elif args.format == "html":
-        print(render_html(rows, args.baseline, args.datastore))
     else:
-        print(render_text(rows, args.baseline, args.datastore))
+        render = {"markdown": render_markdown, "html": render_html, "text": render_text}[args.format]
+        print(render(rows, args.baseline, args.datastore))
     return 0
 
 

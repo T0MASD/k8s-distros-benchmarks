@@ -1,34 +1,48 @@
 # shellcheck shell=bash
 # standalone-etcd.sh — etcd as its own process, for legs whose distro does not
-# bring one (the k3s and Kairos legs, instead of k3s's embedded --cluster-init).
-# Embedded puts the etcd threads inside the k3s process, so its memory, its disk
-# I/O and "what does this node run" stop being comparable with every row where
-# etcd stands alone. Owner's ruling (2026-12-05): etcd is its own process on every
-# row — kubeadm (static pod), Talos (appliance), RKE2/k0s (distro-managed), and
-# this is the k3s-shaped version of the same thing.
+# bring one (k3s, and Kairos in etcd mode), instead of k3s's embedded
+# --cluster-init. Embedded etcd lives inside the k3s process, so its memory and
+# disk I/O stop being comparable with every row where etcd stands alone
+# (kubeadm's static pod, Talos's appliance, RKE2's and k0s's managed etcd).
 #
-# Pinned like the observers (ETCD_VERSION + ETCD_SHA256 in the lock: a datastore
-# that moves between legs changes what is measured), and the row carries proof,
-# not a claim: the probe sees the second binary (ETCD_PROC/ETCD_BIN) so the label
-# reads plain "etcd"; a lone 2379 listener reads "etcd (embedded)"; and
-# --require-datastore then refuses the table. The legs' SQLite guards die before
-# collecting if k3s came up on anything else.
+# The binary is pinned and checksummed (ETCD_VERSION + ETCD_SHA256 in the lock),
+# and the row carries proof: the datastore probe sees the separate binary and
+# labels it plain "etcd", where a lone 2379 listener would read "etcd (embedded)".
 #
-# One directory, one unit, loopback only, TLS on both sides like kubeadm's —
-# plaintext would make this the one row not paying for crypto its table-mates pay:
+# Loopback only, TLS on both sides like kubeadm's — plaintext would make this
+# the one row not paying for crypto:
 #   /var/lib/bench-etcd/{bin,data,tls}   +   /etc/systemd/system/bench-etcd.service
-# The host downloads and checksums the tarball and generates the certs: Hadron
-# ships no openssl to generate them with.
+# The host downloads the tarball and generates the certs: Hadron ships no openssl.
+#
+# Commands use sudo throughout: a no-op on Ubuntu (vm_run already elevates),
+# required on Kairos — one command shape for both.
 
 ETCD_DIR=/var/lib/bench-etcd
 
+etcd_sign_cert() { # tls-dir name CN extensions — a key + cert signed by the leg's CA
+  local tls="$1" name="$2"
+  printf '%s\n' "$4" | tr ';' '\n' > "$tls/$name.ext"
+  openssl req -newkey rsa:2048 -nodes -keyout "$tls/$name.key" \
+    -out "$tls/$name.csr" -subj "/CN=$3" >/dev/null 2>&1
+  openssl x509 -req -in "$tls/$name.csr" -CA "$tls/ca.crt" -CAkey "$tls/ca.key" \
+    -CAcreateserial -days 3650 -sha256 -extfile "$tls/$name.ext" \
+    -out "$tls/$name.crt" >/dev/null 2>&1
+}
+
+etcd_healthy() { # distro
+  vm_run "$1" "sudo $ETCD_DIR/bin/etcdctl --endpoints=https://127.0.0.1:2379 \\
+    --cacert=$ETCD_DIR/tls/ca.crt --cert=$ETCD_DIR/tls/client.crt \\
+    --key=$ETCD_DIR/tls/client.key endpoint health --dial-timeout=2s --command-timeout=3s" \
+    >/dev/null 2>&1
+}
+
 etcd_standalone_install() { # distro
-  local d="$1" ver url sha work tarball ok=0 i v
+  local d="$1" ver url sha work tls tarball f v
   ver="$(lock_get ETCD_VERSION)"; url="$(lock_get ETCD_BINARY_URL)"
   sha="$(lock_get ETCD_SHA256)"
   [ -n "$ver" ] && [ -n "$url" ] \
     || die "$d: ETCD_VERSION/ETCD_BINARY_URL unresolved — make versions-refresh"
-  work="$(state_dir "$d")/etcd"; mkdir -p "$work/tls"
+  work="$(state_dir "$d")/etcd"; tls="$work/tls"; mkdir -p "$tls"
   tarball="$work/$(basename "$url")"
 
   if [ ! -s "$tarball" ]; then
@@ -44,34 +58,20 @@ etcd_standalone_install() { # distro
     warn "$d: no ETCD_SHA256 in the lock — trusting HTTPS for the etcd tarball; run make versions-refresh"
   fi
 
-  # Certs, once per leg (a re-run reuses them; the disk is fresh each time
-  # anyway). The CA is 10-year: this cluster's only face is 127.0.0.1.
-  if [ ! -s "$work/tls/ca.crt" ]; then
+  # Certs, once per leg. The CA is 10-year: this cluster's only face is 127.0.0.1.
+  if [ ! -s "$tls/ca.crt" ]; then
     openssl req -x509 -newkey rsa:2048 -sha256 -nodes -days 3650 \
-      -keyout "$work/tls/ca.key" -out "$work/tls/ca.crt" \
+      -keyout "$tls/ca.key" -out "$tls/ca.crt" \
       -subj "/CN=bench-etcd-ca" \
       -addext "basicConstraints=critical,CA:TRUE" \
       -addext "keyUsage=critical,keyCertSign" >/dev/null 2>&1 \
       || die "$d: could not create the etcd CA"
-    printf '%s\n' "subjectAltName=DNS:localhost,IP:127.0.0.1" \
-      "extendedKeyUsage=serverAuth" > "$work/tls/server.ext"
-    printf '%s\n' "extendedKeyUsage=clientAuth" > "$work/tls/client.ext"
-    openssl req -newkey rsa:2048 -nodes -keyout "$work/tls/server.key" \
-      -out "$work/tls/server.csr" -subj "/CN=localhost" >/dev/null 2>&1
-    openssl x509 -req -in "$work/tls/server.csr" -CA "$work/tls/ca.crt" \
-      -CAkey "$work/tls/ca.key" -CAcreateserial -days 3650 -sha256 \
-      -extfile "$work/tls/server.ext" -out "$work/tls/server.crt" >/dev/null 2>&1 \
+    etcd_sign_cert "$tls" server localhost "subjectAltName=DNS:localhost,IP:127.0.0.1;extendedKeyUsage=serverAuth" \
       || die "$d: could not sign the etcd server cert"
-    openssl req -newkey rsa:2048 -nodes -keyout "$work/tls/client.key" \
-      -out "$work/tls/client.csr" -subj "/CN=bench-client" >/dev/null 2>&1
-    openssl x509 -req -in "$work/tls/client.csr" -CA "$work/tls/ca.crt" \
-      -CAkey "$work/tls/ca.key" -CAcreateserial -days 3650 -sha256 \
-      -extfile "$work/tls/client.ext" -out "$work/tls/client.crt" >/dev/null 2>&1 \
+    etcd_sign_cert "$tls" client bench-client "extendedKeyUsage=clientAuth" \
       || die "$d: could not sign the etcd client cert"
   fi
 
-  # sudo everywhere: vm_run already elevates on Ubuntu and sudo is a no-op
-  # there, and Kairos' admin user needs it — one command shape for both.
   vm_run "$d" "sudo mkdir -p $ETCD_DIR/bin $ETCD_DIR/tls && sudo chmod 700 $ETCD_DIR" \
     || die "$d: cannot create $ETCD_DIR"
   vm_scp "$d" "$tarball" /tmp/bench-etcd.tar.gz
@@ -81,13 +81,10 @@ etcd_standalone_install() { # distro
     sudo rm -rf /tmp/etcd-* /tmp/bench-etcd.tar.gz
   " || die "$d: could not unpack etcd into $ETCD_DIR"
   for f in ca.crt server.crt server.key client.crt client.key; do
-    vm_scp "$d" "$work/tls/$f" "/tmp/$f" || die "$d: could not copy etcd cert $f"
+    vm_scp "$d" "$tls/$f" "/tmp/$f" || die "$d: could not copy etcd cert $f"
   done
-  # Explicit file names, never a glob: $ETCD_DIR is mode 700 root (line above),
-  # and on Hadron the ssh login shell is unprivileged — vm_run only elevates on
-  # Ubuntu — so the shell cannot traverse the directory to expand $ETCD_DIR/tls/*.key.
-  # The glob silently matches nothing, the literal reaches chmod, and the Kairos leg
-  # dies with "cannot access .../*.key" while the identical Ubuntu leg sails through.
+  # Explicit file names, never a glob: $ETCD_DIR is mode 700 root, and on Hadron
+  # the unprivileged ssh shell cannot traverse it to expand $ETCD_DIR/tls/*.key.
   vm_run "$d" "set -e
     sudo cp /tmp/ca.crt /tmp/server.crt /tmp/client.crt $ETCD_DIR/tls/
     sudo cp /tmp/server.key /tmp/client.key $ETCD_DIR/tls/
@@ -104,8 +101,7 @@ After=network.target
 
 [Service]
 # Type=exec, not notify: whether the release binary carries sd_notify is a
-# build-tag detail we refuse to depend on. Readiness is answered below by
-# asking etcd itself, over its own TLS, which proves more than systemd ever could.
+# build-tag detail. Readiness is checked by asking etcd itself over its own TLS.
 Type=exec
 ExecStart=$ETCD_DIR/bin/etcd \\
   --name=bench \\
@@ -138,14 +134,7 @@ UNIT
     sudo systemctl enable --now bench-etcd
   " || die "$d: bench-etcd.service would not start"
 
-  for i in $(seq 1 60); do
-    if vm_run "$d" "sudo $ETCD_DIR/bin/etcdctl --endpoints=https://127.0.0.1:2379 \\
-        --cacert=$ETCD_DIR/tls/ca.crt --cert=$ETCD_DIR/tls/client.crt \\
-        --key=$ETCD_DIR/tls/client.key endpoint health --dial-timeout=2s --command-timeout=3s" \
-        >/dev/null 2>&1; then ok=1; break; fi
-    sleep 2
-  done
-  if [ "$ok" != 1 ]; then
+  if ! wait_until 120 2 etcd_healthy "$d"; then
     vm_run "$d" "sudo journalctl -u bench-etcd --no-pager -n 25 2>/dev/null || true" >&2 || true
     die "$d: standalone etcd never became healthy — bench/vm.sh logs $d has the console"
   fi
@@ -158,14 +147,59 @@ UNIT
   log "$d: standalone etcd ${v:-?} healthy on loopback TLS ($ETCD_DIR)"
 }
 
-# The distro legs call this after their cluster is Ready: a config file that was
-# ignored, or an image that starts its bundled k3s early, would leave SQLite on
-# disk while everything above still "worked". The row's probe would catch it at
-# label time; dying here catches it before a 60-minute idle window is spent on a
-# machine that is not the one the table claims.
-etcd_standalone_gate() { # distro sqlite_db_path
+# k3s_use_standalone_etcd distro — point a k3s that has never started at the
+# standalone etcd. k3s picks its datastore when the cluster is created and never
+# revisits it, so the config must be in place, and no SQLite database may exist,
+# before the first start.
+k3s_use_standalone_etcd() {
+  local d="$1" cfg; cfg="$(state_dir "$d")/k3s-etcd.yaml"
+  cat > "$cfg" <<YAML
+datastore-endpoint: https://127.0.0.1:2379
+datastore-cafile: $ETCD_DIR/tls/ca.crt
+datastore-certfile: $ETCD_DIR/tls/client.crt
+datastore-keyfile: $ETCD_DIR/tls/client.key
+YAML
+  vm_scp "$d" "$cfg" /tmp/k3s-etcd.yaml \
+    || die "$d: could not copy the k3s datastore config in"
+  vm_run "$d" "sudo install -d /etc/rancher/k3s \
+    && sudo install -m 0644 /tmp/k3s-etcd.yaml /etc/rancher/k3s/config.yaml" \
+    || die "$d: could not install /etc/rancher/k3s/config.yaml"
+  if vm_run "$d" "sudo test -e /var/lib/rancher/k3s/server/db/state.db" 2>/dev/null; then
+    die "$d: k3s already has a SQLite database — a cluster created on SQLite cannot move to etcd; bench/vm.sh reset $d and re-run"
+  fi
+}
+
+# etcd_standalone_gate distro sqlite_db_path — called once the cluster is Ready.
+# If the datastore endpoint was ignored there is a SQLite file on disk; dying
+# here saves a 60-minute idle window on a machine the table would mislabel.
+etcd_standalone_gate() {
   local d="$1" db="$2"
   if vm_run "$d" "sudo test -e $db" 2>/dev/null; then
     die "$d: $db exists although a standalone etcd was configured — the cluster came up on SQLite anyway; the datastore endpoint was ignored. bench/vm.sh logs $d has this leg's console"
+  fi
+}
+
+# k0s_use_etcd distro — k0s runs and manages its own etcd when storage.type says
+# so. Like k3s it decides once, when `k0s install controller` creates the
+# cluster, so the validated config has to be in place before that.
+k0s_use_etcd() {
+  local d="$1" cfg; cfg="$(state_dir "$d")/k0s-etcd.yaml"
+  cat > "$cfg" <<'YAML'
+apiVersion: kube.k0sproject.io/v1beta1
+kind: ClusterConfig
+metadata:
+  name: k0s
+spec:
+  storage:
+    type: etcd
+YAML
+  vm_scp "$d" "$cfg" /tmp/k0s-etcd.yaml
+  # --config is a flag: `k0s config validate FILE` fails with "unknown command"
+  vm_run "$d" "sudo install -d /etc/k0s \
+    && sudo install -m 0644 /tmp/k0s-etcd.yaml /etc/k0s/k0s.yaml \
+    && sudo k0s config validate --config /etc/k0s/k0s.yaml" \
+    || die "$d: /etc/k0s/k0s.yaml (storage.type=etcd) was rejected — not starting a cluster whose datastore we cannot trust"
+  if vm_run "$d" "sudo test -e /var/lib/k0s/db/state.db" 2>/dev/null; then
+    die "$d: k0s already has a SQLite database at /var/lib/k0s/db/state.db — reset the disk and re-run"
   fi
 }

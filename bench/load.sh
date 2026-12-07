@@ -3,9 +3,10 @@
 # load.sh — put one measured cluster under load and collect the numbers.
 #
 #   bench/load.sh k3s --out bench/results/k3s-<run>-r1-load.json
+#   bench/load.sh k3s --out row.json --pods 50 --window 600 --ready-timeout 300
 #
 # Same VM, same observers, same queries as the idle rows; only the window
-# changes. Fairness rules (why each one exists, in full): bench/README.md.
+# changes. What keeps the rows comparable (the reasons are in bench/README.md):
 #   * one payload: the pinned PAUSE_IMAGE; each node's own reported imageID
 #     digest proves every row ran the same bytes
 #   * one apply for the burst, after a warmup pod is Ready (pull untimed)
@@ -15,25 +16,23 @@
 #     made it — no flattering zeros
 # ==============================================================================
 set -euo pipefail
-. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib.sh"
 
 require_versions
 need_cmd curl jq python3
 
 DISTRO="" OUT=""
-PODS="${BENCH_LOAD_PODS:-50}"
-WINDOW="${BENCH_LOAD_WINDOW:-600}"            # seconds of measured load
+PODS="${BENCH_LOAD_PODS:-50}"                  # total; one of them is the warmup
+WINDOW="${BENCH_LOAD_WINDOW:-600}"             # seconds of measured load
 READY_TIMEOUT="${BENCH_LOAD_READY_TIMEOUT:-300}"
 NS=bench-load
 
-usage() { awk 'NR>2{ if ($0 !~ /^#/) exit; sub(/^# ?/, ""); print }' "${BASH_SOURCE[0]}"; exit 2; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --out) OUT="$2"; shift ;;
     --pods) PODS="$2"; shift ;;
     --window) WINDOW="$2"; shift ;;
     --ready-timeout) READY_TIMEOUT="$2"; shift ;;
-    -h|--help) usage ;;
     -*) usage ;;
     *) DISTRO="$1" ;;
   esac
@@ -46,21 +45,18 @@ valid_distro "$DISTRO" || usage
 state="$(state_dir "$DISTRO")"
 [ -f "$state/ready" ] || die "$DISTRO has no ready marker — run: bench/provision.sh $DISTRO"
 
-# the distro's own kubectl access: guest over ssh, or the host kubeconfig (Talos)
-[ -f "$BENCH_DIR/provision/$DISTRO.sh" ] || die "no provisioning script for $DISTRO"
-. "$BENCH_DIR/provision/ubuntu-base.sh" 2>/dev/null || true
+# the distro's own kubectl access: guest_kubectl over ssh, or host_kubectl_prefix (Talos)
+# shellcheck source=/dev/null
 . "$BENCH_DIR/provision/$DISTRO.sh"
-if ! declare -F host_kubectl_prefix >/dev/null 2>&1 && ! declare -F guest_kubectl >/dev/null 2>&1; then
-  die "$DISTRO defines neither guest_kubectl nor host_kubectl_prefix — nothing to drive it with"
-fi
 
 PAUSE_IMAGE="$(lock_get PAUSE_IMAGE)"
 [ -n "$PAUSE_IMAGE" ] || die "PAUSE_IMAGE unresolved — make versions-refresh"
 
-to_iso() { python3 -c 'import datetime,sys;print(datetime.datetime.fromtimestamp(int(sys.argv[1]),datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))' "$1"; }
+kc() { run_kubectl "$DISTRO" "$@"; }
 
 pod_doc() { # name group — one bare pause pod as a YAML document
   cat <<EOF
+---
 apiVersion: v1
 kind: Pod
 metadata:
@@ -84,69 +80,57 @@ spec:
 EOF
 }
 
-# wait_group_ready <group> <timeout> <jsonfile> -> 0 all Ready, 1 timed out.
-# Leaves the last listing in <jsonfile> either way — a timeout's evidence.
-wait_group_ready() {
-  local group="$1" timeout="$2" jsonfile="$3" waited=0 n total want
-  if [ "$group" = warmup ]; then want=1; else want="$PODS"; want=$((want - 1)); fi
-  while [ "$waited" -lt "$timeout" ]; do
-    if run_kubectl "$DISTRO" "get pods -n $NS -l bench-load-group=$group -o json" > "$jsonfile" 2>/dev/null; then
-      n="$(jq -r '[.items[] | select(.status.conditions[]? | select(.type=="Ready" and .status=="True"))] | length' "$jsonfile" 2>/dev/null || echo 0)"
-      total="$(jq -r '.items | length' "$jsonfile" 2>/dev/null || echo 0)"
-      if [ "$n" = "$want" ] && [ "$total" = "$want" ]; then return 0; fi
-    fi
-    sleep 5; waited=$((waited + 5))
-  done
-  return 1
+# group_ready GROUP WANT FILE — are exactly WANT pods of the group Ready? The
+# listing is left in FILE either way: on a timeout it is the evidence.
+group_ready() {
+  kc "get pods -n $NS -l bench-load-group=$1 -o json" > "$3" 2>/dev/null || return 1
+  jq -e --argjson want "$2" '
+    (.items | length) == $want and
+    ([.items[] | select(.status.conditions[]? | select(.type=="Ready" and .status=="True"))] | length) == $want
+  ' "$3" >/dev/null 2>&1
 }
 
 log "$DISTRO: load — $((PODS - 1)) pods of $PAUSE_IMAGE, ${WINDOW}s window (warmup pod first, image pull untimed)"
+manifest="$(mktemp)"
+trap 'rm -f "$manifest"' EXIT
 
-# Fresh namespace per leg (the disk is fresh anyway; this covers re-runs of one disk).
-nsfile="$(mktemp)"
-printf 'apiVersion: v1\nkind: Namespace\nmetadata:\n  name: %s\n' "$NS" > "$nsfile"
-run_kubectl "$DISTRO" "apply -f -" "$nsfile" >/dev/null \
+printf 'apiVersion: v1\nkind: Namespace\nmetadata:\n  name: %s\n' "$NS" > "$manifest"
+kc "apply -f -" "$manifest" >/dev/null \
   || die "$DISTRO: could not create namespace $NS — is the API up? bench/vm.sh logs $DISTRO"
 
 # 1. warmup, untimed, so the registry round-trip is nobody's measurement.
-warmfile="$(mktemp)"; pod_doc bench-warmup warmup > "$warmfile"
-run_kubectl "$DISTRO" "apply -f -" "$warmfile" >/dev/null || die "$DISTRO: warmup pod would not apply"
-if ! wait_group_ready warmup 180 "$state/load_warmup.json"; then
-  warn "$DISTRO: warmup pod never went Ready — the timed pods may pay the image pull; the row will show that as latency, not hide it"
-fi
+pod_doc bench-warmup warmup > "$manifest"
+kc "apply -f -" "$manifest" >/dev/null || die "$DISTRO: warmup pod would not apply"
+wait_until 180 5 group_ready warmup 1 "$state/load_warmup.json" \
+  || warn "$DISTRO: warmup pod never went Ready — the timed pods may pay the image pull; the row will show that as latency, not hide it"
 
 # 2. the timed burst: all pods in ONE apply, one clock start.
-burstfile="$(mktemp)"
-: > "$burstfile"
-for i in $(seq 1 $((PODS - 1))); do printf -- '---\n' >> "$burstfile"; pod_doc "bench-pod-$i" timed >> "$burstfile"; done
+for i in $(seq 1 $((PODS - 1))); do pod_doc "bench-pod-$i" timed; done > "$manifest"
 apply_ts="$(date +%s)"
-run_kubectl "$DISTRO" "apply -f -" "$burstfile" >/dev/null \
+kc "apply -f -" "$manifest" >/dev/null \
   || die "$DISTRO: the burst would not apply — bench/vm.sh logs $DISTRO has the API's side"
 
 timed_out=false
-if wait_group_ready timed "$READY_TIMEOUT" "$state/load_pods.json"; then
-  window_start="$(date +%s)"          # the window starts at the LAST pod Ready
-else
+if ! wait_until "$READY_TIMEOUT" 5 group_ready timed "$((PODS - 1))" "$state/load_pods.json"; then
   timed_out=true
-  window_start="$(date +%s)"
   warn "$DISTRO: not all pods Ready within ${READY_TIMEOUT}s — recording timed_out; that is a finding about $DISTRO, not a rounding error"
 fi
+window_start="$(date +%s)"            # the window starts at the LAST pod Ready
+window_end=$((window_start + WINDOW))
 
 # 3. hold the cluster occupied for the window, with the same light API polling
 #    everywhere: an occupied cluster is also an API being read.
-window_end=$((window_start + WINDOW))
 polls=0
 while [ "$(date +%s)" -lt "$window_end" ]; do
-  run_kubectl "$DISTRO" "get pods -A -o json" >/dev/null 2>&1 || true
-  run_kubectl "$DISTRO" "get nodes -o json"   >/dev/null 2>&1 || true
+  kc "get pods -A -o json" >/dev/null 2>&1 || true
+  kc "get nodes -o json"   >/dev/null 2>&1 || true
   polls=$((polls + 1))
   sleep 10
 done
 log "$DISTRO: load window closed after ${polls} API polls"
 
-# 4. metrics for the window, through the same collect.sh the idle rows use —
-#    same queries, same Prometheus, same observers; --phase keeps this row out
-#    of the idle tables.
+# 4. metrics for the window through the same collect.sh the idle rows use;
+#    --phase keeps this row out of the idle tables.
 BENCH_MIN_WINDOW=5 "$BENCH_DIR/collect.sh" "$DISTRO" \
   --from "$(to_iso "$window_start")" --to "$(to_iso "$window_end")" \
   --phase load --out "$OUT" >/dev/null
@@ -157,27 +141,32 @@ python3 - "$state/load_pods.json" "$OUT" "$timed_out" "$WINDOW" \
 import json, sys, math, datetime
 pods_path, out_path, timed_out, window, start, end, image, apply_ts = sys.argv[1:9]
 timed_out = timed_out == "true"
+
 def epoch(s):
+    """An API timestamp as epoch seconds; sub-second noise dropped, the table is in seconds."""
     if not s:
         return None
     s = s.replace("Z", "+00:00")
-    if "." in s:                      # drop sub-second noise: this table is in seconds
+    if "." in s:
         s = s.split(".")[0] + "+00:00"
     return datetime.datetime.fromisoformat(s).timestamp()
-items = json.load(open(pods_path)).get("items", [])
-timed = [p for p in items if ((p.get("metadata") or {}).get("labels") or {}).get("bench-load-group") == "timed"]
-lat, readies = [], []
-for p in timed:
-    c = epoch((p.get("metadata") or {}).get("creationTimestamp"))
-    r = next((epoch(x.get("lastTransitionTime")) for x in (p.get("status") or {}).get("conditions", [])
-              if x.get("type") == "Ready" and x.get("status") == "True"), None)
-    if c and r:
-        lat.append(r - c); readies.append(r)
-lat.sort()
+
 def pct(q):
     if not lat:
         return None
     return round(lat[min(len(lat) - 1, max(0, math.ceil(q * len(lat)) - 1))], 2)
+
+items = json.load(open(pods_path)).get("items", [])
+timed = [p for p in items if ((p.get("metadata") or {}).get("labels") or {}).get("bench-load-group") == "timed"]
+lat, readies = [], []
+for p in timed:
+    created = epoch((p.get("metadata") or {}).get("creationTimestamp"))
+    ready = next((epoch(c.get("lastTransitionTime")) for c in (p.get("status") or {}).get("conditions", [])
+                  if c.get("type") == "Ready" and c.get("status") == "True"), None)
+    if created and ready:
+        lat.append(ready - created)
+        readies.append(ready)
+lat.sort()
 digests = sorted({cs[0].get("imageID") for p in timed
                   for cs in [(p.get("status") or {}).get("containerStatuses") or []] if cs})
 row = json.load(open(out_path))
@@ -195,7 +184,7 @@ json.dump(row, open(out_path, "w"), indent=1)
 PY
 log "$DISTRO: load row written — $OUT"
 
-# 6. tidy: any idle rows taken from the same disk afterwards must measure an
+# 6. tidy: any idle row taken from the same disk afterwards must measure an
 #    untouched cluster.
-run_kubectl "$DISTRO" "delete namespace $NS --ignore-not-found --wait=false" >/dev/null 2>&1 || true
+kc "delete namespace $NS --ignore-not-found --wait=false" >/dev/null 2>&1 || true
 log "$DISTRO: load namespace deleted"

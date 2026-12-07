@@ -18,7 +18,7 @@
 # distro — enough to make collect.sh's vector subtractions return nothing.
 # ==============================================================================
 set -euo pipefail
-. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib.sh"
 
 require_versions
 need_cmd python3 jq curl
@@ -336,7 +336,7 @@ mk_h_row() { # distro mem cpu disksize allready timed_out
 mk_h_row kubeadm 2000 2 21474836480 12 false
 mk_h_row talos   1000 3 10737418240  4 true   # smallest mem; timed out, so All Ready must pass it over
 mk_h_row k3s     3000 1 21474836480  6 false
-md="$(bench/report.py --results "$hdir" --load --format markdown)"
+md="$("$BENCH_DIR/report.py" --results "$hdir" --load --format markdown)"
 printf '%s' "$md" | grep -q '🏆 \*\*1000 B\*\*' \
   || die "selftest: the markdown winner needs the trophy too — bold alone is nearly invisible in a dense table"
 printf '%s' "$md" | grep -q 'smallest in each column:' \
@@ -352,9 +352,9 @@ printf '%s' "$md" | grep -q '\*\*10\.0 GiB\*\*' \
   && die "selftest: Filesystem is a partition size, not a result — it must never be ranked"
 printf '%s' "$md" | grep -q '\*\*1 B\*\*\|\*\*0\.50\*\*\|\*\*9\*\*' \
   && die "selftest: uniform columns and Pods were highlighted — bold there says nothing"
-bench/report.py --results "$hdir" --load --format text | grep -q 'smallest in each column:' \
+"$BENCH_DIR/report.py" --results "$hdir" --load --format text | grep -q 'smallest in each column:' \
   || die "selftest: piped text cannot bold, so it must name the winners in a footer line"
-bench/report.py --results "$hdir" --load --format html | grep -q '<b>1000 B</b>' \
+"$BENCH_DIR/report.py" --results "$hdir" --load --format html | grep -q '<b>1000 B</b>' \
   || die "selftest: the html renderer must bold the minimum without escaping its own tags"
 rm -rf "$hdir"
 log "selftest: the smallest number in each column is bolded; floors, partitions and burst sizes cannot win"

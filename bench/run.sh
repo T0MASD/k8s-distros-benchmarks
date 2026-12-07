@@ -3,23 +3,22 @@
 # run.sh — the whole comparison: images up, distros provisioned, each left idle
 # for the measured window, metrics collected, report printed.
 #
-#   bench/run.sh                            # all seven, 10m settle + 60m idle (~8.5h)
+#   bench/run.sh                            # all seven, 10m settle + 60m idle (~9-10h)
 #   bench/run.sh --distros=kubeadm,talos    # a slice
 #   bench/run.sh --quick                    # 5m settle + 15m idle, to prove the plumbing
+#   bench/run.sh --idle=30 --settle=5       # explicit window lengths, in minutes
 #   bench/run.sh --parallel                 # idle them together (needs host CPU/RAM to spare)
 #   bench/run.sh --runs=3                   # average each distro over 3 idle windows
-#   bench/run.sh --datastore=etcd           # normalise every distro that can choose onto
-#                                           #   etcd (the blog's criteria); k0s and Kairos
-#                                           #   are the rows this changes, RKE2 already
-#                                           #   ships a standalone etcd
-#   bench/run.sh --load                     # also measure a load window after the idle one
-#   bench/run.sh --load-only                # skip the idle window (BENCH_LOAD_PODS=50,
-#                                           #   BENCH_LOAD_WINDOW=600)
+#   bench/run.sh --datastore=etcd           # move every distro that can choose onto etcd
+#                                           #   (the blog's criteria; changes k0s and Kairos)
+#   bench/run.sh --load                     # also measure a load window (bench/load.sh)
+#   bench/run.sh --load-only                # the load window only, no idle window
 #   bench/run.sh --no-teardown              # leave the VMs up for inspection
+#   bench/run.sh --no-fetch                 # do not check/download base images
+#   bench/run.sh --no-observe               # Prometheus is managed somewhere else
 #
-# Exploratory rows come from the environment, never from the lock, so they cannot
-# rewrite a published pin; each records a variant label and report.py keeps them
-# apart (publish with --variant default):
+# Exploratory rows come from the environment, never from the lock; each records
+# a variant label and report.py keeps them apart (publish with --variant default):
 #
 #   BENCH_OVERRIDE_TALOS_VERSION=v1.15.0-beta.0 bench/run.sh --distros=talos
 #   BENCH_TALOS_EXTRA_KERNEL_ARGS=console=ttyS0 bench/run.sh --distros=talos
@@ -27,21 +26,16 @@
 # Method, fairness rules and known limits: bench/README.md.
 # ==============================================================================
 set -euo pipefail
-. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib.sh"
 
 require_versions
 require_kvm
 need_cmd docker jq
 
 SELECTED=("${DISTROS[@]}")
-PARALLEL=0
-TEARDOWN=1
-FETCH=1
-CHECK_PROM=1
-RUNS=1
-LOAD=0                              # 1 = also measure a load window (bench/load.sh)
-LOAD_PODS="${BENCH_LOAD_PODS:-50}"   # pods total; one is the untimed warmup
-LOAD_WINDOW="${BENCH_LOAD_WINDOW:-600}"   # seconds measured, starting at last-pod-Ready
+PARALLEL=0 TEARDOWN=1 FETCH=1 OBSERVE=1 RUNS=1 LOAD=0
+LOAD_PODS="${BENCH_LOAD_PODS:-50}"        # pods total; one is the untimed warmup
+LOAD_WINDOW="${BENCH_LOAD_WINDOW:-600}"   # seconds measured, from last-pod-Ready
 
 for a in "$@"; do
   case "$a" in
@@ -49,29 +43,25 @@ for a in "$@"; do
     --parallel) PARALLEL=1 ;;
     --no-teardown) TEARDOWN=0 ;;
     --no-fetch) FETCH=0 ;;
-    --no-observe) CHECK_PROM=0 ;;   # Prometheus is already managed somewhere else
+    --no-observe) OBSERVE=0 ;;
     --runs=*) RUNS="${a#*=}" ;;
     --idle=*) IDLE_MINUTES="${a#*=}" ;;
     --settle=*) SETTLE_MINUTES="${a#*=}" ;;
-    --quick) SETTLE_MINUTES=5; IDLE_MINUTES=15 ;;   # short windows, same plumbing
+    --quick) SETTLE_MINUTES=5; IDLE_MINUTES=15 ;;
     --datastore=*) DATASTORE="${a#*=}" ;;
     --load) LOAD=1 ;;
-    --load-only) LOAD=1; IDLE_MINUTES=0 ;;   # settle, then measure the load window only
-    -h|--help) awk 'NR>2{ if ($0 !~ /^#/) exit; sub(/^# ?/, ""); print }' "${BASH_SOURCE[0]}"; exit 0 ;;
+    --load-only) LOAD=1; IDLE_MINUTES=0 ;;
+    -h|--help) usage 0 ;;
     *) die "unknown argument: $a" ;;
   esac
 done
 
 for d in "${SELECTED[@]}"; do valid_distro "$d" || die "unknown distro '$d' (want: ${DISTROS[*]})"; done
+[ "$LOAD" = 1 ] || [ "$IDLE_MINUTES" -gt 0 ] || die "nothing to measure — idle is 0 and --load was not given"
 
-# --datastore overrides what lib.sh read out of the environment before the flags
-# were parsed, so validate it again here and export it: provision.sh and collect.sh
-# source lib.sh again in their own processes, and if they disagreed with the suite
-# the leg would install one datastore while the row reported another.
-case "$DATASTORE" in
-  default|etcd) ;;
-  *) die "--datastore must be default or etcd, got '$DATASTORE'" ;;
-esac
+# Exported because provision.sh and collect.sh source lib.sh in their own
+# processes: they must install and report the datastore this suite asked for.
+validate_datastore
 export BENCH_DATASTORE="$DATASTORE"
 
 RUN_ID="$(runid)"
@@ -97,52 +87,28 @@ fi
 # ---------------------------------------------------------------------------
 # prep
 # ---------------------------------------------------------------------------
-if [ "$CHECK_PROM" = 1 ] && ! curl -fsS --max-time 5 "${BENCH_PROM_URL:-http://127.0.0.1:9090}/-/ready" >/dev/null 2>&1; then
-  die "Prometheus is not answering on ${BENCH_PROM_URL:-http://127.0.0.1:9090} — run: make bench-observe"
-fi
-
-# Recreate the observers rather than reusing whatever is up. Two reasons, both of
-# which bit during development: the bind mount of bench/observe/targets is pinned
-# to the directory that existed when the container was created (delete and
-# recreate that directory and the running Prometheus is reading a directory no
-# longer on disk), and the TSDB carries series from earlier runs, so a row could
-# quietly be averaged over samples from a different VM. Recreating costs a few
-# seconds and guarantees every sample in a row came from this run's windows.
-#
-# The observers are part of the measurement, so they are pinned like everything
-# else, and the tags are handed to compose *here* rather than only in the Makefile:
-# this block recreates the stack, and a compose call without the tags used to fall
-# back to :latest. It happened — a whole suite was scraped by an unpinned Prometheus
-# while every row recorded the pinned version from the lock file. docker-compose.yaml
-# now refuses to render without them, which is the same failure with a message
-# instead of a quiet substitution.
 PROM_IMAGE="$(lock_get PROMETHEUS_IMAGE)"
-GRAF_IMAGE="$(lock_get GRAFANA_IMAGE)"
-{ [ -n "$PROM_IMAGE" ] && [ -n "$GRAF_IMAGE" ]; } \
+[ -n "$PROM_IMAGE" ] && [ -n "$(lock_get GRAFANA_IMAGE)" ] \
   || die "versions.lock.json has no PROMETHEUS_IMAGE/GRAFANA_IMAGE — run: make versions-refresh"
-export PROMETHEUS_IMAGE="$PROM_IMAGE" GRAFANA_IMAGE="$GRAF_IMAGE"
-log "observers pinned: prometheus=$PROM_IMAGE grafana=$GRAF_IMAGE node_exporter=$(lock_get NODE_EXPORTER_IMAGE)"
+log "observers pinned: prometheus=$PROM_IMAGE grafana=$(lock_get GRAFANA_IMAGE) node_exporter=$(lock_get NODE_EXPORTER_IMAGE)"
 
-if [ "$CHECK_PROM" = 1 ] && command -v docker >/dev/null 2>&1 \
-   && (cd "$BENCH_DIR/observe" && docker compose ps --status running --services 2>/dev/null) \
-        | grep -qx prometheus; then
-  # (asked compose, not `docker inspect bench-prometheus`: compose names the
-  # container after the project — immutable-bench-prometheus — so the name check
-  # was never true and this whole block silently never ran.)
-  log "recreating the observer stack (fresh target mount, empty TSDB for this run)"
-  (cd "$BENCH_DIR/observe" && docker compose up -d --force-recreate prometheus grafana >/dev/null 2>&1) \
-    || warn "could not recreate the observers — reusing the running ones"
-  for _ in $(seq 1 30); do
-    curl -fsS --max-time 3 "${BENCH_PROM_URL:-http://127.0.0.1:9090}/-/ready" >/dev/null 2>&1 && break
-    sleep 1
-  done
-  # Pinned on paper is not pinned in the container, and the row is worthless if the
-  # collector drifted: ask compose what is actually running and say so.
-  prom_cid="$(cd "$BENCH_DIR/observe" && docker compose ps -q prometheus 2>/dev/null | head -1)"
-  if [ -n "$prom_cid" ]; then
-    prom_run="$(docker inspect --format '{{.Config.Image}}' "$prom_cid" 2>/dev/null || true)"
-    [ "$prom_run" = "$PROM_IMAGE" ] \
-      || warn "Prometheus is running '${prom_run:-nothing}', not the pinned $PROM_IMAGE — the measurement stack must not float between runs (docker compose up -d --force-recreate prometheus)"
+if [ "$OBSERVE" = 1 ]; then
+  prom_ready || die "Prometheus is not answering on $PROM_URL — run: make bench-observe"
+  # Recreate the observers instead of reusing them: the targets bind mount is
+  # pinned to the directory that existed at container creation, and an old TSDB
+  # carries series from earlier runs that could be averaged into this one's rows.
+  if compose ps --status running --services 2>/dev/null | grep -qx prometheus; then
+    log "recreating the observer stack (fresh target mount, empty TSDB for this run)"
+    compose up -d --force-recreate prometheus grafana >/dev/null 2>&1 \
+      || warn "could not recreate the observers — reusing the running ones"
+    wait_until 30 1 prom_ready || true
+    # pinned on paper is not pinned in the container: say what is actually running
+    prom_cid="$(compose ps -q prometheus 2>/dev/null | head -1)"
+    if [ -n "$prom_cid" ]; then
+      prom_run="$(docker inspect --format '{{.Config.Image}}' "$prom_cid" 2>/dev/null || true)"
+      [ "$prom_run" = "$PROM_IMAGE" ] \
+        || warn "Prometheus is running '${prom_run:-nothing}', not the pinned $PROM_IMAGE — the measurement stack must not float between runs (docker compose up -d --force-recreate prometheus)"
+    fi
   fi
 fi
 
@@ -155,83 +121,65 @@ fi
 # stale targets from an earlier run would be scraped alongside this one
 rm -f "$TARGETS_DIR"/*.json 2>/dev/null || true
 
+# ---------------------------------------------------------------------------
+# one leg
+# ---------------------------------------------------------------------------
 provision_one() {
-  local d="$1"
-  log "=== $d: provisioning ==="
-  BENCH_SETTLE="$SETTLE_MINUTES" BENCH_IDLE="$IDLE_MINUTES" "$BENCH_DIR/provision.sh" "$d"
+  log "=== $1: provisioning ==="
+  BENCH_SETTLE="$SETTLE_MINUTES" BENCH_IDLE="$IDLE_MINUTES" "$BENCH_DIR/provision.sh" "$1"
 }
 
-# Both windows are measured from the same instant: provisioning's ready marker plus
-# the settle period. One derivation, so the idle and load rows of a leg cannot
-# quietly disagree about where their window begins.
+# Both windows are derived from the same instant — the ready marker plus the
+# settle period — so the idle and load rows of a leg agree on where they begin.
 window_start() { # distro -> epoch seconds
-  local d="$1" state; state="$(state_dir "$d")"
-  [ -f "$state/ready" ] || die "$d: no ready marker"
-  local ready_at settle
-  ready_at="$(jq -r .ready_at "$state/ready")"
-  settle="$(jq -r .settle_minutes "$state/ready")"
-  echo $(( $(python3 -c 'import sys,datetime;print(int(datetime.datetime.fromisoformat(sys.argv[1].replace("Z","+00:00")).timestamp()))' "$ready_at") + settle * 60 ))
+  local ready; ready="$(state_dir "$1")/ready"
+  [ -f "$ready" ] || die "$1: no ready marker"
+  echo $(( $(to_epoch "$(jq -r .ready_at "$ready")") + $(jq -r .settle_minutes "$ready") * 60 ))
 }
 
-idle_and_collect() {
-  local d="$1" run_n="$2" out="$RESULTS_DIR/$d-$RUN_ID-r$run_n.json"
-  local left=$(( $(window_start "$d") + IDLE_MINUTES * 60 - $(date +%s) ))
-  if [ "$left" -gt 0 ]; then
-    log "$d: idle window — ${left}s of quiet ahead (no ssh, no API calls, nothing but the scrape)"
-    sleep "$left"
-  fi
-  BENCH_RESULTS_DIR="$RESULTS_DIR" "$BENCH_DIR/collect.sh" "$d" --phase idle \
-    --out "$out" >/dev/null || return 1
-  row_ok "$d" "$out" || return 1
-  log "$d: collected run $run_n"
+sleep_until() { # epoch message
+  local left=$(( $1 - $(date +%s) ))
+  if [ "$left" -gt 0 ]; then log "$2 (${left}s)"; sleep "$left"; fi
 }
 
-row_ok() { # distro row.json — a leg counts as measured only if its row exists and parses.
-  # The talos load leg exposed the alternative: load.sh died at the namespace, but the
-  # collector function's last command was the happy "collected" log, so the leg exited
-  # 0 and run.sh announced "all distros measured" with no row on disk. A leg that
-  # produced nothing is never "measured", whatever its exit code claims.
-  local d="$1" out="$2"
-  if [ ! -s "$out" ]; then
-    err "$d: the collector exited cleanly but wrote no row ($out) — not measured; bench/vm.sh logs $d"
+# A leg counts as measured only if its row exists and parses, whatever the
+# collector's exit code claims.
+row_ok() { # distro row.json
+  if [ ! -s "$2" ]; then
+    err "$1: the collector exited cleanly but wrote no row ($2) — not measured; bench/vm.sh logs $1"
     return 1
   fi
-  if ! jq -e '.distro and .metrics' "$out" >/dev/null 2>&1; then
-    err "$d: row $out is not a valid measurement — not measured"
-    return 1
-  fi
+  jq -e '.distro and .metrics' "$2" >/dev/null 2>&1 \
+    || { err "$1: row $2 is not a valid measurement — not measured"; return 1; }
 }
 
-load_and_collect() { # the occupied-cluster table: bench/load.sh explains the fairness rules
-  local d="$1" run_n="$2" out="$RESULTS_DIR/$d-$RUN_ID-r$run_n-load.json"
-  local left=$(( $(window_start "$d") - $(date +%s) ))
-  if [ "$left" -gt 0 ]; then
-    log "$d: settling ${left}s before the load phase"
-    sleep "$left"
+# Load row first, so it is not delayed by the idle wait. Note the idle window is
+# counted from the ready marker, so with --load it overlaps the burst.
+collect_all() { # distro run_n
+  local d="$1" out="$RESULTS_DIR/$1-$RUN_ID-r$2"
+  if [ "$LOAD" = 1 ]; then
+    sleep_until "$(window_start "$d")" "$d: settling before the load phase"
+    BENCH_LOAD_PODS="$LOAD_PODS" BENCH_LOAD_WINDOW="$LOAD_WINDOW" \
+      "$BENCH_DIR/load.sh" "$d" --out "$out-load.json" || return 1
+    row_ok "$d" "$out-load.json" || return 1
+    log "$d: collected load run $2"
   fi
-  BENCH_LOAD_PODS="$LOAD_PODS" BENCH_LOAD_WINDOW="$LOAD_WINDOW" \
-    "$BENCH_DIR/load.sh" "$d" --out "$out" || return 1
-  row_ok "$d" "$out" || return 1
-  log "$d: collected load run $run_n"
-}
-
-collect_all() { # what one provisioned leg produces: load first (the idle rows then
-  # measure an untouched cluster, and the burst's etcd compaction cannot leak into them)
-  local d="$1" run_n="$2"
-  if [ "$LOAD" = 1 ] && ! load_and_collect "$d" "$run_n"; then return 1; fi
-  if [ "$IDLE_MINUTES" -gt 0 ] && ! idle_and_collect "$d" "$run_n"; then return 1; fi
-  if [ "$LOAD" != 1 ] && [ "$IDLE_MINUTES" -le 0 ]; then
-    err "$d: nothing to collect — idle is 0 and --load was not given"
-    return 1
+  if [ "$IDLE_MINUTES" -gt 0 ]; then
+    sleep_until "$(( $(window_start "$d") + IDLE_MINUTES * 60 ))" \
+      "$d: idle window — no ssh, no API calls, nothing but the scrape"
+    "$BENCH_DIR/collect.sh" "$d" --phase idle --out "$out.json" >/dev/null || return 1
+    row_ok "$d" "$out.json" || return 1
+    log "$d: collected run $2"
   fi
 }
 
 # ---------------------------------------------------------------------------
 # the suite
 # ---------------------------------------------------------------------------
+# One distro failing must not cost the whole night: failures are recorded,
+# reported at the end, and reflected in the exit status.
 started=$SECONDS
-ok=()
-failed=()
+ok=() failed=()
 for run_n in $(seq 1 "$RUNS"); do
   if [ "$PARALLEL" = 1 ]; then
     provisioned=()
@@ -242,19 +190,12 @@ for run_n in $(seq 1 "$RUNS"); do
     for d in "${provisioned[@]}"; do
       collect_all "$d" "$run_n" & legpid["$d"]=$!
     done
-    for d in "${!legpid[@]}"; do
-      # wait on each leg by pid so the failure names the distro rather than
-      # reporting that some background job died
+    for d in "${!legpid[@]}"; do   # wait by pid, so a failure names its distro
       if wait "${legpid[$d]}"; then ok+=("$d"); else failed+=("run $run_n: $d (collect)"); fi
     done
     unset legpid
   else
     for d in "${SELECTED[@]}"; do
-      # One distro failing must not cost the whole night. A leg that cannot install
-      # is a finding about that distro; abandoning the suite throws away the rows of
-      # every distro that was fine, and the fix is usually minutes while the lost
-      # measurements are hours. Failures are recorded, reported at the end, and
-      # reflected in the exit status.
       if provision_one "$d" && collect_all "$d" "$run_n"; then
         ok+=("$d")
       else
@@ -273,21 +214,16 @@ fi
 
 log "suite finished in $(dur "$((SECONDS - started))")"
 echo
-# Print the table this suite actually produced. A --load-only run has no idle rows,
-# and asking for the idle table there printed "no results" and exited 1 — which read
-# as the legs having failed when they had not. Leg failures are tracked in ${failed[*]},
-# so the report's own exit status is not what should decide the suite's.
-if [ "$LOAD" = 1 ] && [ "$IDLE_MINUTES" -le 0 ]; then
-  "$BENCH_DIR/report.py" --results "$RESULTS_DIR" --run-id "$RUN_ID" --baseline kubeadm --load || true
-else
-  "$BENCH_DIR/report.py" --results "$RESULTS_DIR" --run-id "$RUN_ID" --baseline kubeadm || true
-fi
+# Print the table this suite produced: a --load-only run has no idle rows. Leg
+# failures decide the exit status, not the report's.
+report=("$BENCH_DIR/report.py" --results "$RESULTS_DIR" --run-id "$RUN_ID" --baseline kubeadm)
+[ "$IDLE_MINUTES" -gt 0 ] || report+=(--load)
+"${report[@]}" || true
 echo
 
 if [ "${#failed[@]}" -gt 0 ]; then
   err "${#failed[@]} leg(s) produced no row: ${failed[*]}"
-  # the point of naming them is to make the retry a copy-paste
-  retry="$(printf '%s\n' "${failed[@]}" | sed 's/^run [0-9]*: //' | sort -u | paste -sd, -)"
+  retry="$(printf '%s\n' "${failed[@]}" | sed 's/^run [0-9]*: //; s/ (.*//' | sort -u | paste -sd, -)"
   extra=""
   [ "$DATASTORE" = etcd ] && extra=" --datastore=etcd"   # or the retry quietly measures sqlite rows
   log "retry just those: bench/run.sh --distros=$retry$extra"
