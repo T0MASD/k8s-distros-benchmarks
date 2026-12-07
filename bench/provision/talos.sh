@@ -29,7 +29,11 @@ EP=""
 SECRETS_FILE=""
 TALOS_IMG_USED=""
 
-host_kubectl_prefix() { printf 'kubectl --kubeconfig=%s/kubeconfig' "$CFG_DIR"; }
+host_kubectl_prefix() { # derive the path here, never from CFG_DIR: that is filled during
+  # provisioning, and load.sh sources this file in its own process — with CFG_DIR still
+  # "" it printed "kubectl --kubeconfig=/kubeconfig" and the whole talos load phase died
+  # at the namespace
+  printf 'kubectl --kubeconfig=%s' "$(state_dir talos)/config/kubeconfig"; }
 
 tl() { # talosctl <verb> [flags...] — authenticated API (needs the machine CA)
   # In authenticated mode --nodes must be a bare address and --endpoints the

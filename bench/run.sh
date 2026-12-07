@@ -174,26 +174,44 @@ window_start() { # distro -> epoch seconds
 }
 
 idle_and_collect() {
-  local d="$1" run_n="$2"
+  local d="$1" run_n="$2" out="$RESULTS_DIR/$d-$RUN_ID-r$run_n.json"
   local left=$(( $(window_start "$d") + IDLE_MINUTES * 60 - $(date +%s) ))
   if [ "$left" -gt 0 ]; then
     log "$d: idle window — ${left}s of quiet ahead (no ssh, no API calls, nothing but the scrape)"
     sleep "$left"
   fi
   BENCH_RESULTS_DIR="$RESULTS_DIR" "$BENCH_DIR/collect.sh" "$d" --phase idle \
-    --out "$RESULTS_DIR/$d-$RUN_ID-r$run_n.json" >/dev/null
+    --out "$out" >/dev/null || return 1
+  row_ok "$d" "$out" || return 1
   log "$d: collected run $run_n"
 }
 
+row_ok() { # distro row.json — a leg counts as measured only if its row exists and parses.
+  # The talos load leg exposed the alternative: load.sh died at the namespace, but the
+  # collector function's last command was the happy "collected" log, so the leg exited
+  # 0 and run.sh announced "all distros measured" with no row on disk. A leg that
+  # produced nothing is never "measured", whatever its exit code claims.
+  local d="$1" out="$2"
+  if [ ! -s "$out" ]; then
+    err "$d: the collector exited cleanly but wrote no row ($out) — not measured; bench/vm.sh logs $d"
+    return 1
+  fi
+  if ! jq -e '.distro and .metrics' "$out" >/dev/null 2>&1; then
+    err "$d: row $out is not a valid measurement — not measured"
+    return 1
+  fi
+}
+
 load_and_collect() { # the occupied-cluster table: bench/load.sh explains the fairness rules
-  local d="$1" run_n="$2"
+  local d="$1" run_n="$2" out="$RESULTS_DIR/$d-$RUN_ID-r$run_n-load.json"
   local left=$(( $(window_start "$d") - $(date +%s) ))
   if [ "$left" -gt 0 ]; then
     log "$d: settling ${left}s before the load phase"
     sleep "$left"
   fi
   BENCH_LOAD_PODS="$LOAD_PODS" BENCH_LOAD_WINDOW="$LOAD_WINDOW" \
-    "$BENCH_DIR/load.sh" "$d" --out "$RESULTS_DIR/$d-$RUN_ID-r$run_n-load.json"
+    "$BENCH_DIR/load.sh" "$d" --out "$out" || return 1
+  row_ok "$d" "$out" || return 1
   log "$d: collected load run $run_n"
 }
 
