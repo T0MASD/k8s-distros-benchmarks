@@ -344,17 +344,16 @@ def footer_notes(rows: dict[str, dict], baseline: str, base: dict | None,
     else:
         lines.append(f"incomplete rows: baseline '{baseline}' has no results; showing absolute values only")
 
-    # Say what the highlighting means, in the form the reader can actually use:
-    # bold where the renderer can bold, spelled out where it cannot (piped text).
+    # Say what the highlighting means, and name the winners outright: font weight is
+    # the decoration, the tally line is the answer — it survives any renderer.
     wins = column_winners(rows)
     if wins:
         labels = {k: lbl for k, lbl, _ in METRICS}
         if marked:
             lines.append("bold = the smallest number in its column; Filesystem and Pods are not ranked "
                          "(a partition size and the requested burst are not results)")
-        else:
-            lines.append("smallest in each column: " + " · ".join(
-                f"{labels[k]} {', '.join(sorted(w))}" for k, w in wins.items()))
+        lines.append("smallest in each column: " + " · ".join(
+            f"{labels[k]} {', '.join(sorted(w))}" for k, w in wins.items()))
 
     shape = next(iter(rows.values()), {})
     if shape.get("cpus") and shape.get("memory_mb"):
@@ -642,8 +641,12 @@ def render_text(rows: dict[str, dict], baseline: str, datastore_filter: str | No
 
 def render_markdown(rows: dict[str, dict], baseline: str, datastore_filter: str | None = None) -> str:
     headers, body, base = table_rows(rows, baseline, "<br>")
+    # A trophy, not just font weight: bold inside a dense markdown table is nearly
+    # invisible (dark themes, percent suffixes crowding the cell), and "which is the
+    # smallest" is the whole point of the page. The footer also spells the winners out
+    # per column, so the answer survives even renderers that eat emoji or bold.
     out = ["| " + " | ".join(headers) + " |", "|" + "---|" * len(headers)]
-    out += ["| " + " | ".join(c.replace(MARK_ON, "**").replace(MARK_OFF, "**") for c in row) + " |"
+    out += ["| " + " | ".join(c.replace(MARK_ON, "\U0001F3C6 **").replace(MARK_OFF, "**") for c in row) + " |"
             for row in body]
     out.append("")
     out += footer_notes(rows, baseline, base, datastore_filter)

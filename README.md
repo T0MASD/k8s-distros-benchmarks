@@ -23,9 +23,10 @@ All single-node-capable (the blog's inclusion rule), all on one Kubernetes minor
 All three tables run on identical 2 vCPU / 4 GB VMs, percentages against kubeadm,
 prometheus `v3.16.0` / node_exporter `1.13.1`; idle rows average 240 samples, load rows
 40, `up` coverage 1 on every row. Every `datastore` cell is what the node was **probed**
-running, not what a flag asked for. In each column the smallest number is bold —
-`report.py` marks those itself, and does not rank Filesystem (a partition size, not
-consumption) or the load table's Pods (the burst it asked for).
+running, not what a flag asked for. The smallest number in each column carries 🏆 and
+bold — `report.py` marks those itself and names the winners under every table; it does
+not rank Filesystem (a partition size, not consumption) or the load table's Pods (the
+burst it asked for).
 
 **Re-measured baseline (2026-12-07).** The kubeadm rows below are new. The old ones were
 taken while flannel was crash-looping — the Ubuntu image never loads `br_netfilter`, so
@@ -43,13 +44,15 @@ scheduled pods as direct proof those clusters could run pods.
 
 | distro | kubernetes | datastore | Memory | CPU | Disk I/O | Network | Disk used |
 |---|---|---|---|---|---|---|---|
-| kubeadm | v1.37.3 | etcd (static pod) | 842.9 MiB | 1.52% | 112.9 MiB | **3.4 MiB** | 3.8 GiB |
-| talos | v1.37.3 | etcd (appliance service) | **753.8 MiB** (−11%) | 2.09% (+38%) | 121.7 MiB (+8%) | 4.3 MiB (+27%) | **1.3 GiB** (−67%) |
+| kubeadm | v1.37.3 | etcd (static pod) | 842.9 MiB | 1.52% | 112.9 MiB | 🏆 **3.4 MiB** | 3.8 GiB |
+| talos | v1.37.3 | etcd (appliance service) | 🏆 **753.8 MiB** (−11%) | 2.09% (+38%) | 121.7 MiB (+8%) | 4.3 MiB (+27%) | 🏆 **1.3 GiB** (−67%) |
 | k3s | v1.37.3+k3s1 | etcd | 1.1 GiB (+33%) | 1.61% (+6%) | 240.7 MiB (+113%) | 3.7 MiB (+9%) | 3.7 GiB (−4%) |
 | k0s | v1.37.2+k0s | sqlite (kine) | 848.6 MiB (+1%) | 1.70% (+12%) | 192.5 MiB (+70%) | 13.6 MiB (+296%) | 3.7 GiB (−4%) |
-| kairos | v1.37.2+k3s1 | sqlite (kine) | 890.3 MiB (+6%) | **1.13%** (−26%) | **106.7 MiB** (−6%) | 4.2 MiB (+23%) | 3.9 GiB (+3%) |
+| kairos | v1.37.2+k3s1 | sqlite (kine) | 890.3 MiB (+6%) | 🏆 **1.13%** (−26%) | 🏆 **106.7 MiB** (−6%) | 4.2 MiB (+23%) | 3.9 GiB (+3%) |
 | rke2 | v1.37.3+rke2r1 | etcd | 1.4 GiB (+68%) | 4.07% (+168%) | 352.8 MiB (+212%) | 5.8 MiB (+71%) | 7.0 GiB (+83%) |
 | canonical | v1.36.6 | etcd | 1.4 GiB (+71%) | 2.78% (+83%) | 390.7 MiB (+246%) | 16.5 MiB (+381%) | 6.0 GiB (+58%) |
+
+*smallest in each column: Memory talos · CPU kairos · Disk I/O kairos · Network kubeadm · Disk used talos*
 
 **On etcd everywhere** — the blog's comparison (`make bench-report-etcd`, which fails if
 any row is not on etcd). Run ids `20261205-160906`, `20261206-012306` (k0s),
@@ -57,13 +60,15 @@ any row is not on etcd). Run ids `20261205-160906`, `20261206-012306` (k0s),
 
 | distro | kubernetes | datastore | Memory | CPU | Disk I/O | Network | Disk used |
 |---|---|---|---|---|---|---|---|
-| kubeadm | v1.37.3 | etcd (static pod) | 853.4 MiB | 1.52% | 124.2 MiB | **3.4 MiB** | 3.8 GiB |
-| talos | v1.37.3 | etcd (appliance service) | **756.1 MiB** (−11%) | 2.05% (+35%) | 158.6 MiB (+28%) | 4.3 MiB (+27%) | **1.3 GiB** (−67%) |
+| kubeadm | v1.37.3 | etcd (static pod) | 853.4 MiB | 1.52% | 124.2 MiB | 🏆 **3.4 MiB** | 3.8 GiB |
+| talos | v1.37.3 | etcd (appliance service) | 🏆 **756.1 MiB** (−11%) | 2.05% (+35%) | 158.6 MiB (+28%) | 4.3 MiB (+27%) | 🏆 **1.3 GiB** (−67%) |
 | k3s | v1.37.3+k3s1 | etcd | 1.1 GiB (+32%) | 1.61% (+6%) | 240.7 MiB (+94%) | 3.7 MiB (+9%) | 3.7 GiB (−4%) |
 | k0s | v1.37.2+k0s | etcd | 897.6 MiB (+5%) | 1.74% (+15%) | 207.1 MiB (+67%) | 13.6 MiB (+296%) | 3.8 GiB (−2%) |
-| kairos | v1.37.2+k3s1 | etcd | 948.9 MiB (+11%) | **1.40%** (−8%) | **8.7 MiB** (−93%) | 4.0 MiB (+18%) | 3.9 GiB (+2%) |
+| kairos | v1.37.2+k3s1 | etcd | 948.9 MiB (+11%) | 🏆 **1.40%** (−8%) | 🏆 **8.7 MiB** (−93%) | 4.0 MiB (+18%) | 3.9 GiB (+2%) |
 | rke2 | v1.37.3+rke2r1 | etcd | 1.4 GiB (+67%) | 4.52% (+197%) | 339.6 MiB (+173%) | 5.7 MiB (+66%) | 7.0 GiB (+83%) |
 | canonical | v1.36.6 | etcd | 1.4 GiB (+73%) | 2.96% (+95%) | 365.1 MiB (+194%) | 16.5 MiB (+382%) | 6.0 GiB (+58%) |
+
+*smallest in each column: Memory talos · CPU kairos · Disk I/O kairos · Network kubeadm · Disk used talos*
 
 The shape held, the numbers did not: against the healthy baseline Talos is still smallest
 on memory and disk, but its CPU tie with kubeadm was an artifact — kubeadm's old row was
@@ -95,13 +100,16 @@ row timed out, all seven scheduled 49/49.
 
 | distro | kubernetes | datastore | Memory | CPU | Disk I/O | Network | Disk used | Load avg | All Ready | p95 pod-ready | Pods |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| kubeadm | v1.37.3 | etcd (static pod) | 1.2 GiB | **4.09%** | 72.5 MiB | 36.9 MiB | 3.8 GiB | **0.10** | **5.0 s** | **4.0 s** | 49 |
-| talos | v1.37.3 | etcd (appliance service) | **1.2 GiB** (−2%) | 4.78% (+17%) | **27.0 MiB** (−63%) | **4.4 MiB** (−88%) | **1.3 GiB** (−67%) | 0.43 (+321%) | 6.0 s (+20%) | 5.0 s (+25%) | 49 |
-| k3s | v1.37.3+k3s1 | etcd | 1.5 GiB (+24%) | 5.80% (+42%) | 89.3 MiB (+23%) | 38.1 MiB (+3%) | 3.7 GiB (−4%) | 0.28 (+175%) | **5.0 s** (+0%) | **4.0 s** (+0%) | 49 |
-| k0s | v1.37.2+k0s | sqlite (kine) | 1.3 GiB (+4%) | 5.39% (+32%) | 71.4 MiB (−1%) | 35.5 MiB (−4%) | 3.7 GiB (−5%) | 1.24 (+1104%) | 6.0 s (+20%) | **4.0 s** (+0%) | 49 |
+| kubeadm | v1.37.3 | etcd (static pod) | 1.2 GiB | 🏆 **4.09%** | 72.5 MiB | 36.9 MiB | 3.8 GiB | 🏆 **0.10** | 🏆 **5.0 s** | 🏆 **4.0 s** | 49 |
+| talos | v1.37.3 | etcd (appliance service) | 🏆 **1.2 GiB** (−2%) | 4.78% (+17%) | 🏆 **27.0 MiB** (−63%) | 🏆 **4.4 MiB** (−88%) | 🏆 **1.3 GiB** (−67%) | 0.43 (+321%) | 6.0 s (+20%) | 5.0 s (+25%) | 49 |
+| k3s | v1.37.3+k3s1 | etcd | 1.5 GiB (+24%) | 5.80% (+42%) | 89.3 MiB (+23%) | 38.1 MiB (+3%) | 3.7 GiB (−4%) | 0.28 (+175%) | 🏆 **5.0 s** (+0%) | 🏆 **4.0 s** (+0%) | 49 |
+| k0s | v1.37.2+k0s | sqlite (kine) | 1.3 GiB (+4%) | 5.39% (+32%) | 71.4 MiB (−1%) | 35.5 MiB (−4%) | 3.7 GiB (−5%) | 1.24 (+1104%) | 6.0 s (+20%) | 🏆 **4.0 s** (+0%) | 49 |
 | kairos | v1.37.2+k3s1 | sqlite (kine) | 1.3 GiB (+9%) | 5.53% (+35%) | 102.6 MiB (+42%) | 38.0 MiB (+3%) | 3.9 GiB (+3%) | 0.83 (+703%) | 6.0 s (+20%) | 5.0 s (+25%) | 49 |
 | rke2 | v1.37.3+rke2r1 | etcd | 1.8 GiB (+48%) | 7.67% (+87%) | 101.9 MiB (+41%) | 58.7 MiB (+59%) | 7.0 GiB (+82%) | 0.65 (+533%) | 8.0 s (+60%) | 8.0 s (+100%) | 49 |
 | canonical | v1.36.6 | etcd | 1.9 GiB (+56%) | 7.33% (+79%) | 105.6 MiB (+46%) | 42.5 MiB (+15%) | 6.0 GiB (+57%) | 0.82 (+692%) | 10.0 s (+100%) | 9.0 s (+125%) | 49 |
+
+*smallest in each column: Memory talos · CPU kubeadm · Disk I/O talos · Network talos ·
+Disk used talos · Load avg kubeadm · All Ready k3s, kubeadm · p95 pod-ready k0s, k3s, kubeadm*
 
 kubeadm and k3s bring the crowd up in 5 s, Talos/k0s/Kairos in 6, RKE2 in 8, Canonical in
 10 — two thirds of a 20 GB VM's worth of scheduler, not the same product. Under load

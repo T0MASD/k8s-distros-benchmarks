@@ -337,6 +337,12 @@ mk_h_row kubeadm 2000 2 21474836480 12 false
 mk_h_row talos   1000 3 10737418240  4 true   # smallest mem; timed out, so All Ready must pass it over
 mk_h_row k3s     3000 1 21474836480  6 false
 md="$(bench/report.py --results "$hdir" --load --format markdown)"
+printf '%s' "$md" | grep -q '🏆 \*\*1000 B\*\*' \
+  || die "selftest: the markdown winner needs the trophy too — bold alone is nearly invisible in a dense table"
+printf '%s' "$md" | grep -q 'smallest in each column:' \
+  || die "selftest: markdown must name the winners per column, not only style them"
+printf '%s' "$md" | grep -q '🏆 \*\*4\.0 s\*\*' \
+  && die "selftest: a timed-out row must not carry the trophy either"
 printf '%s' "$md" | grep -q '\*\*1000 B\*\*' || die "selftest: the smallest Memory was not bolded"
 printf '%s' "$md" | grep -q '\*\*1\.00%\*\*' || die "selftest: the smallest CPU was not bolded"
 printf '%s' "$md" | grep -q '\*\*6\.0 s\*\*' || die "selftest: the fastest All-Ready was not bolded"
