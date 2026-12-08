@@ -66,17 +66,20 @@ A fresh single-node cluster left alone for 60 minutes.
 
 ## Pre-release: Talos v1.15.0-beta.1
 
-- **Idle CPU drops by about a third** compared with v1.14.7; memory and disk are unchanged.
-- **Under load it behaves the same** as v1.14.7.
+- **No clear change at idle**: memory is slightly lower, and CPU moved by about half a
+  point in opposite directions with the dashboard on and off, which is within
+  run-to-run noise.
+- **Under load the resources match v1.14.7**, but all 49 pods took 17 s to be Ready
+  versus 8 s (one run, not yet repeated).
 
 | test | Talos | Memory | CPU | Disk I/O | Network | Disk used |
 |---|---|---|---|---|---|---|
-| Idle, defaults (dashboard on) | v1.14.7 | 790.6 MiB | 2.55% | 125.8 MiB | 4.3 MiB | 1.27 GiB |
-| | **v1.15.0-beta.1** | 788.9 MiB | 1.58% | 159.8 MiB | 4.3 MiB | 1.28 GiB |
-| Idle, dashboard off | v1.14.7 | 756.1 MiB | 2.05% | 158.6 MiB | 4.3 MiB | 1.27 GiB |
-| | **v1.15.0-beta.1** | 751.4 MiB | 1.38% | 123.5 MiB | 7.1 MiB | 1.27 GiB |
-| Under load, dashboard off | v1.14.7 | 1.21 GiB | 4.78% | 27.0 MiB | 4.4 MiB | 1.26 GiB |
-| | **v1.15.0-beta.1** | 1.20 GiB | 4.84% | 32.1 MiB | 4.9 MiB | 1.26 GiB |
+| Idle, defaults (dashboard on) | v1.14.7 | 786.9 MiB | 2.15% | 125.7 MiB | 4.3 MiB | 1.27 GiB |
+| | **v1.15.0-beta.1** | 783.7 MiB | 2.65% | 160.9 MiB | 7.1 MiB | 1.28 GiB |
+| Idle, dashboard off | v1.14.7 | 771.3 MiB | 2.63% | 135.5 MiB | 4.3 MiB | 1.27 GiB |
+| | **v1.15.0-beta.1** | 738.0 MiB | 2.11% | 124.0 MiB | 4.3 MiB | 1.27 GiB |
+| Under load, dashboard off | v1.14.7 | 1.20 GiB | 5.47% | 33.7 MiB | 4.4 MiB | 1.26 GiB |
+| | **v1.15.0-beta.1** | 1.20 GiB | 5.49% | 31.6 MiB | 5.0 MiB | 1.26 GiB |
 
 One run each, same VM and Kubernetes v1.37.3. Kept apart from the main tables until
 v1.15.0 is released.
