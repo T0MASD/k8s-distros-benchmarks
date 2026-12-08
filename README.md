@@ -31,21 +31,21 @@ kubeadm; 🏆 is the smallest in each column.
 
 ## Idle
 
-- **Talos uses the least memory and disk.**
-- **Kairos uses the least CPU.**
-- **RKE2 and Canonical use ~70% more memory** than kubeadm and 60–80% more disk.
+- **Talos uses the least memory** and a third of the disk space of the others.
+- **Kairos uses the least CPU and disk I/O** on its defaults (SQLite).
+- **RKE2 and Canonical use ~70% more memory** than kubeadm and 2–3× its disk I/O.
 
 Each distro on its own defaults:
 
 | distro | kubernetes | datastore | Memory | CPU | Disk I/O | Network | Disk used |
 |---|---|---|---|---|---|---|---|
-| kubeadm | v1.37.3 | etcd | 842.9 MiB | 1.52% | 112.9 MiB | 🏆 **3.4 MiB** | 3.83 GiB |
-| talos | v1.37.3 | etcd | 🏆 **790.6 MiB** (−6%) | 2.55% (+68%) | 125.8 MiB (+11%) | 4.3 MiB (+27%) | 🏆 **1.27 GiB** (−67%) |
-| k3s | v1.37.3+k3s1 | etcd | 1.10 GiB (+33%) | 1.61% (+6%) | 240.7 MiB (+113%) | 3.7 MiB (+9%) | 3.69 GiB (−4%) |
-| k0s | v1.37.2+k0s | sqlite | 848.6 MiB (+1%) | 1.70% (+12%) | 192.5 MiB (+70%) | 5.4 MiB (+58%) | 3.67 GiB (−4%) |
-| kairos | v1.37.2+k3s1 | sqlite | 890.3 MiB (+6%) | 🏆 **1.13%** (−26%) | 🏆 **106.7 MiB** (−6%) | 4.2 MiB (+23%) | 3.93 GiB (+3%) |
-| rke2 | v1.37.3+rke2r1 | etcd | 1.38 GiB (+68%) | 4.07% (+168%) | 352.8 MiB (+212%) | 5.8 MiB (+71%) | 6.99 GiB (+83%) |
-| canonical | v1.36.6 | etcd | 1.41 GiB (+71%) | 2.78% (+83%) | 390.7 MiB (+246%) | 5.8 MiB (+70%) | 6.05 GiB (+58%) |
+| kubeadm | v1.37.3 | etcd | 853.4 MiB | 2.48% | 128.3 MiB | 🏆 **3.4 MiB** | 3.83 GiB |
+| talos | v1.37.3 | etcd | 🏆 **786.9 MiB** (−8%) | 2.15% (−13%) | 125.7 MiB (−2%) | 4.3 MiB (+27%) | 🏆 **1.27 GiB** (−67%) |
+| k3s | v1.37.3+k3s1 | etcd | 1.10 GiB (+32%) | 1.92% (−22%) | 254.8 MiB (+99%) | 5.8 MiB (+69%) | 3.71 GiB (−3%) |
+| k0s | v1.37.3+k0s | sqlite | 861.3 MiB (+1%) | 1.45% (−41%) | 193.0 MiB (+50%) | 5.4 MiB (+58%) | 3.66 GiB (−4%) |
+| kairos | v1.37.2+k3s1 | sqlite | 893.9 MiB (+5%) | 🏆 **1.23%** (−50%) | 🏆 **106.9 MiB** (−17%) | 4.0 MiB (+18%) | 3.93 GiB (+3%) |
+| rke2 | v1.37.3+rke2r1 | etcd | 1.38 GiB (+66%) | 4.18% (+68%) | 300.6 MiB (+134%) | 14.7 MiB (+328%) | 7.00 GiB (+83%) |
+| canonical | v1.36.6 | etcd | 1.41 GiB (+69%) | 2.55% (+3%) | 384.9 MiB (+200%) | 5.8 MiB (+69%) | 6.03 GiB (+58%) |
 
 Every distro on etcd:
 
