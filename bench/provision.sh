@@ -43,7 +43,7 @@ DO_RESET=1
 DISTRO=""
 for a in "$@"; do
   case "$a" in
-    --list) printf '%s\n' "${DISTROS[@]}"; exit 0 ;;
+    --list) printf '%s\n' "${ALL_DISTROS[@]}"; exit 0 ;;
     --no-reset) DO_RESET=0 ;;
     -*) usage ;;
     *) DISTRO="$a" ;;

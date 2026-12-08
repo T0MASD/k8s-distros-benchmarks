@@ -43,6 +43,16 @@ sqlite-only k3s are out.
 | `canonical` | Ubuntu 24.04 | `k8s` snap, `<minor>/stable` | etcd (`k8s-dqlite` was removed in 1.36) | unchanged |
 | `kairos` | **Hadron** (Kairos' musl+systemd base; the only amd64 ISO since v4.4.0) + bundled k3s | fixed by the ISO chosen at resolve time | **SQLite behind Kine** | the same `bench-etcd.service` against the bundled k3s; `/etc/k0s/k0s.yaml` where the image bundles k0s |
 
+`kubesolo` is measured separately (`SOLO_DISTROS` in `bench/lib.sh`): it is built for
+one node only, with no scheduler (a webhook sets the node name), no etcd (Kine on
+SQLite, always) and no overlay network, so it cannot meet the main comparison's
+multi-node rule. Ubuntu 24.04, installed with `get.kubesolo.io` on its defaults at
+`KUBESOLO_VERSION`, which bundles its own Kubernetes minor. It never runs in the
+default suite and `report.py` leaves it out unless `--distros` names it:
+
+    bench/run.sh --distros=kubesolo [--load-only]
+    bench/report.py --distros kubeadm,k3s,kubesolo
+
 ## Two tables, because there are two fair questions
 
 The blog asks for "control plane and etcd—or embedded etcd—on each node" and says

@@ -56,7 +56,7 @@ for a in "$@"; do
   esac
 done
 
-for d in "${SELECTED[@]}"; do valid_distro "$d" || die "unknown distro '$d' (want: ${DISTROS[*]})"; done
+for d in "${SELECTED[@]}"; do valid_distro "$d" || die "unknown distro '$d' (want: ${ALL_DISTROS[*]})"; done
 [ "$LOAD" = 1 ] || [ "$IDLE_MINUTES" -gt 0 ] || die "nothing to measure — idle is 0 and --load was not given"
 
 # Exported because provision.sh and collect.sh source lib.sh in their own

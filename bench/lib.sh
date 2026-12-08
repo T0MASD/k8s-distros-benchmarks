@@ -27,6 +27,11 @@ ENV_FILE="$ROOT_DIR/versions.env"
 # The distros under test. Order matters: it is each distro's offset into the
 # port blocks below, so any number of VMs can run side by side.
 DISTROS=(kubeadm k3s k0s rke2 canonical talos kairos)
+# Single-node-only distros: measured the same way but never part of the main
+# suite or its tables (no second server, no etcd, no scheduler). Run them by
+# name: bench/run.sh --distros=kubesolo. Ports follow on after DISTROS.
+SOLO_DISTROS=(kubesolo)
+ALL_DISTROS=("${DISTROS[@]}" "${SOLO_DISTROS[@]}")
 SSH_PORT_BASE="${BENCH_SSH_PORT_BASE:-2230}"
 NODE_PORT_BASE="${BENCH_NODE_PORT_BASE:-9110}"
 API_PORT_BASE="${BENCH_API_PORT_BASE:-6450}"
@@ -193,8 +198,8 @@ prom_ready() { curl -fsS --max-time 5 "$PROM_URL/-/ready" >/dev/null 2>&1; }
 # ---------------------------------------------------------------------------
 distro_index() {
   local i
-  for i in "${!DISTROS[@]}"; do
-    [ "${DISTROS[$i]}" = "$1" ] && { printf '%s' "$i"; return 0; }
+  for i in "${!ALL_DISTROS[@]}"; do
+    [ "${ALL_DISTROS[$i]}" = "$1" ] && { printf '%s' "$i"; return 0; }
   done
   return 1
 }
@@ -204,7 +209,7 @@ valid_distro() { distro_index "$1" >/dev/null; }
 # Ubuntu is the common base, as in the blog, except where the distro IS the OS.
 distro_os() {
   case "$1" in
-    kubeadm|k3s|k0s|rke2|canonical) printf 'ubuntu' ;;
+    kubeadm|k3s|k0s|rke2|canonical|kubesolo) printf 'ubuntu' ;;
     talos|kairos) printf '%s' "$1" ;;
     *) return 1 ;;
   esac
@@ -365,13 +370,14 @@ run_kubectl() { # distro "kubectl args as one string" [stdin-file]
 #   k0s       `--single` runs Kine on SQLite even though its config says etcd
 #   kairos    bundled k3s on SQLite; etcd mode adds the harness's standalone etcd
 #   k3s       always the harness's standalone etcd, never --cluster-init
+#   kubesolo  Kine on SQLite, always: it has no etcd to switch to
 datastore_expect() {
   case "$1:$DATASTORE" in
     kubeadm:*)                            printf 'etcd (static pod)' ;;
     talos:*)                              printf 'etcd (appliance service)' ;;
     k3s:*|rke2:*|canonical:*|kairos:etcd) printf 'etcd' ;;
     k0s:etcd)                             printf 'etcd (k0s-managed)' ;;
-    k0s:*|kairos:*)                       printf 'sqlite (kine)' ;;
+    k0s:*|kairos:*|kubesolo:*)            printf 'sqlite (kine)' ;;
     *)                                    printf 'unknown' ;;
   esac
 }
@@ -436,7 +442,8 @@ datastore_probe_cmd() {
 # so the probe never reports evidence about itself.
 for f in /var/lib/rancher/k3s/server/db/state.db \
          /var/lib/rancher/rke2/db/db \
-         /var/lib/k0s/db/state.db; do
+         /var/lib/k0s/db/state.db \
+         /var/lib/kubesolo/kine/state.db; do
   [ -e "$f" ] && echo "SQLITE:$f"
 done
 apiserver_seen=0; etcd_seen=0; k3s_seen=0

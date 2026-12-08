@@ -33,7 +33,7 @@ require_versions
 QEMU="${QEMU:-qemu-system-x86_64}"
 : "${VM_MEMORY:=4096}" "${VM_CPUS:=2}" "${VM_DISK:=20G}"
 
-need_distro() { valid_distro "${1:-}" || die "unknown distro '${1:-}' (want: ${DISTROS[*]})"; }
+need_distro() { valid_distro "${1:-}" || die "unknown distro '${1:-}' (want: ${ALL_DISTROS[*]})"; }
 
 # ---------------------------------------------------------------------------
 # command assembly
@@ -160,7 +160,7 @@ cmd_up() {
 cmd_down() {
   local d pid waited=0
   if [ "${1:-}" = "--all" ]; then
-    for d in "${DISTROS[@]}"; do cmd_down "$d" || true; done
+    for d in "${ALL_DISTROS[@]}"; do cmd_down "$d" || true; done
     return 0
   fi
   d="${1:-}"

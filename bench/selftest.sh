@@ -136,6 +136,13 @@ DATASTORE=etcd
 DATASTORE=default
 [ "$(datastore_kind "$(datastore_expect kairos)")" = sqlite ] \
   || die "selftest: Kairos as shipped stays on its bundled k3s' SQLite behind Kine — the switch is not free of notice"
+for DATASTORE in default etcd; do
+  [ "$(datastore_kind "$(datastore_expect kubesolo)")" = sqlite ] \
+    || die "selftest: KubeSolo has no etcd to switch to — it must expect SQLite in every mode"
+done
+valid_distro kubesolo || die "selftest: kubesolo must be a valid distro for --distros"
+case " ${DISTROS[*]} " in *" kubesolo "*) die "selftest: kubesolo must stay out of the main suite" ;; esac
+[ "$(distro_port kubesolo ssh)" != "$(distro_port kairos ssh)" ] || die "selftest: kubesolo needs its own ports"
 DATASTORE="$_DS_WAS"
 log "selftest: k3s and Kairos expect the standalone etcd wherever the harness owns one"
 

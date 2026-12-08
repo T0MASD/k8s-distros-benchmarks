@@ -62,7 +62,9 @@ LOAD_BLOCK_KEYS = LATENCY_KEYS + ("pods",)
 # The table being rendered; main() switches it to LOAD_METRICS for --load.
 METRICS = IDLE_METRICS
 
-ORDER = ["kubeadm", "talos", "k3s", "k0s", "kairos", "rke2", "canonical"]
+ORDER = ["kubeadm", "talos", "k3s", "k0s", "kairos", "rke2", "canonical", "kubesolo"]
+# Single-node-only distros: left out of every table unless --distros names them.
+SOLO = {"kubesolo"}
 
 
 def human_seconds(n: float | None) -> str:
@@ -143,6 +145,8 @@ def load(results_dir: str, run_id: str | None, want: list[str] | None,
         if run_ids and d.get("run_id") not in run_ids:
             continue
         if want and d.get("distro") not in want:
+            continue
+        if not want and d.get("distro") in SOLO:
             continue
         label = row_datastore(d)
         if datastore != "any" and not label.startswith(datastore):
