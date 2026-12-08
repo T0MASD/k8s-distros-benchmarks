@@ -6,22 +6,25 @@ identical 2 vCPU / 4 GB / 20 GB VM with its own defaults, measured with
 
 ## Under load
 
-- **Talos is the quietest node**: least memory and disk, and a third of kubeadm's
-  disk I/O.
-- **kubeadm uses the least CPU** and, with k3s, starts all pods fastest (5 s).
-- **RKE2 and Canonical cost the most**: ~50% more memory and ~80% more CPU than kubeadm.
+- **Talos is the lightest node**: least memory, a third of the disk space, and about
+  half of kubeadm's disk I/O.
+- **kubeadm uses the least CPU**; k3s starts all pods fastest (6 s, p95 4 s).
+- **RKE2 and Canonical cost the most**: ~55% more memory, ~60% more CPU and about
+  double the disk I/O of kubeadm.
 
 | distro | kubernetes | datastore | Memory | CPU | Disk I/O | Network | Disk used | Load avg | All Ready | p95 pod-ready | Pods |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| kubeadm | v1.37.3 | etcd | 1.23 GiB | 🏆 **4.09%** | 72.5 MiB | 36.9 MiB | 3.84 GiB | 🏆 **0.10** | 🏆 **5.0 s** | 🏆 **4.0 s** | 49 |
-| talos* | v1.37.3 | etcd | 🏆 **1.21 GiB** (−2%) | 4.78% (+17%) | 🏆 **27.0 MiB** (−63%) | 🏆 **4.4 MiB** (−88%) | 🏆 **1.26 GiB** (−67%) | 0.43 (+321%) | 6.0 s (+20%) | 5.0 s (+25%) | 49 |
-| k3s | v1.37.3+k3s1 | etcd | 1.52 GiB (+24%) | 5.80% (+42%) | 89.3 MiB (+23%) | 38.1 MiB (+3%) | 3.69 GiB (−4%) | 0.28 (+175%) | 🏆 **5.0 s** (+0%) | 🏆 **4.0 s** (+0%) | 49 |
-| k0s | v1.37.2+k0s | sqlite | 1.27 GiB (+4%) | 5.39% (+32%) | 71.4 MiB (−1%) | 35.5 MiB (−4%) | 3.65 GiB (−5%) | 1.24 (+1104%) | 6.0 s (+20%) | 🏆 **4.0 s** (+0%) | 49 |
-| kairos | v1.37.2+k3s1 | sqlite | 1.34 GiB (+9%) | 5.53% (+35%) | 102.6 MiB (+42%) | 38.0 MiB (+3%) | 3.95 GiB (+3%) | 0.83 (+703%) | 6.0 s (+20%) | 5.0 s (+25%) | 49 |
-| rke2 | v1.37.3+rke2r1 | etcd | 1.81 GiB (+48%) | 7.67% (+87%) | 101.9 MiB (+41%) | 58.7 MiB (+59%) | 6.98 GiB (+82%) | 0.65 (+533%) | 8.0 s (+60%) | 8.0 s (+100%) | 49 |
-| canonical | v1.36.6 | etcd | 1.92 GiB (+56%) | 7.33% (+79%) | 105.6 MiB (+46%) | 42.5 MiB (+15%) | 6.03 GiB (+57%) | 0.82 (+692%) | 10.0 s (+100%) | 9.0 s (+125%) | 49 |
+| kubeadm | v1.37.3 | etcd | 1.22 GiB | 🏆 **5.22%** | 61.7 MiB | 2.4 MiB | 3.84 GiB | 0.51 | 🏆 **6.0 s** | 6.0 s | 49 |
+| talos* | v1.37.3 | etcd | 🏆 **1.20 GiB** (−2%) | 5.47% (+5%) | 🏆 **33.7 MiB** (−45%) | 4.4 MiB (+85%) | 🏆 **1.26 GiB** (−67%) | 1.14 (+123%) | 8.0 s (+33%) | 8.0 s (+33%) | 49 |
+| k3s | v1.37.3+k3s1 | etcd | 1.52 GiB (+25%) | 7.18% (+37%) | 81.0 MiB (+31%) | 2.4 MiB (+0%) | 3.70 GiB (−4%) | 🏆 **0.38** (−26%) | 🏆 **6.0 s** (+0%) | 🏆 **4.0 s** (−33%) | 49 |
+| k0s | v1.37.3+k0s | sqlite | 1.26 GiB (+4%) | 6.17% (+18%) | 70.8 MiB (+15%) | 🏆 **2.4 MiB** (+0%) | 3.65 GiB (−5%) | 0.63 (+23%) | 9.0 s (+50%) | 7.0 s (+17%) | 49 |
+| kairos | v1.37.2+k3s1 | sqlite | 1.34 GiB (+10%) | 6.12% (+17%) | 89.9 MiB (+46%) | 2.9 MiB (+22%) | 3.95 GiB (+3%) | 0.71 (+39%) | 15.0 s (+150%) | 11.0 s (+83%) | 49 |
+| rke2 | v1.37.3+rke2r1 | etcd | 1.87 GiB (+53%) | 8.43% (+62%) | 119.0 MiB (+93%) | 2.4 MiB (+0%) | 6.99 GiB (+82%) | 0.42 (−18%) | 8.0 s (+33%) | 7.0 s (+17%) | 49 |
+| canonical | v1.36.6 | etcd | 1.92 GiB (+58%) | 8.12% (+56%) | 130.1 MiB (+111%) | 2.4 MiB (+1%) | 6.04 GiB (+57%) | 0.98 (+91%) | 11.0 s (+83%) | 10.0 s (+67%) | 49 |
 
-\* Talos dashboard disabled.
+\* Talos dashboard disabled. Talos has no shell, so the harness's API polling (every
+10 s) reaches it over the network and adds ~2 MiB to its Network column; on the other
+distros the polls run inside the VM.
 
 49 `pause` pods started at once, measured for 10 minutes. Percentages are against
 kubeadm; 🏆 is the smallest in each column.
