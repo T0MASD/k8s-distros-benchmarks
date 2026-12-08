@@ -122,8 +122,10 @@ window_end=$((window_start + WINDOW))
 #    everywhere: an occupied cluster is also an API being read.
 polls=0
 while [ "$(date +%s)" -lt "$window_end" ]; do
-  kc "get pods -A -o json" >/dev/null 2>&1 || true
-  kc "get nodes -o json"   >/dev/null 2>&1 || true
+  # Output is dropped where kubectl runs: sent back over ssh, ~0.5 MB of JSON per
+  # poll crossed the guest's network card and was counted as the distro's traffic.
+  kc "get pods -A -o json >/dev/null 2>&1" || true
+  kc "get nodes -o json >/dev/null 2>&1"   || true
   polls=$((polls + 1))
   sleep 10
 done

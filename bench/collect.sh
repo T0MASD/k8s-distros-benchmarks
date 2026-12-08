@@ -82,7 +82,7 @@ q() { # name promql -> "name<TAB>value"
 
 # bench/check-queries.py asserts the Grafana panels use these two selectors
 # verbatim, so keep each a single-quoted assignment on one line.
-NET_DEV='device!~"lo|veth.*|cni.*|flannel.*|tap.*|cali.*|flannel.1|dummy"'
+NET_DEV='device!~"lo|veth.*|cni.*|flannel.*|tap.*|cali.*|lxc.*|cilium.*|kube-bridge|dummy.*"'
 # The mounts an install actually lives on, pseudo-filesystems excluded. Immutable
 # bases make this easy to get wrong: Talos has no `/` series at all, and Kairos
 # sums to 124 GB for a 6.4 GB install if the wrong mounts are counted.

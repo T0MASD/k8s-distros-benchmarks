@@ -6,8 +6,8 @@ identical 2 vCPU / 4 GB / 20 GB VM with its own defaults, measured with
 
 ## Under load
 
-- **Talos is the quietest node**: least memory and disk, a third of kubeadm's disk
-  I/O, an eighth of its network.
+- **Talos is the quietest node**: least memory and disk, and a third of kubeadm's
+  disk I/O.
 - **kubeadm uses the least CPU** and, with k3s, starts all pods fastest (5 s).
 - **RKE2 and Canonical cost the most**: ~50% more memory and ~80% more CPU than kubeadm.
 
@@ -39,10 +39,10 @@ Each distro on its own defaults:
 | kubeadm | v1.37.3 | etcd | 842.9 MiB | 1.52% | 112.9 MiB | 🏆 **3.4 MiB** | 3.83 GiB |
 | talos | v1.37.3 | etcd | 🏆 **790.6 MiB** (−6%) | 2.55% (+68%) | 125.8 MiB (+11%) | 4.3 MiB (+27%) | 🏆 **1.27 GiB** (−67%) |
 | k3s | v1.37.3+k3s1 | etcd | 1.10 GiB (+33%) | 1.61% (+6%) | 240.7 MiB (+113%) | 3.7 MiB (+9%) | 3.69 GiB (−4%) |
-| k0s | v1.37.2+k0s | sqlite | 848.6 MiB (+1%) | 1.70% (+12%) | 192.5 MiB (+70%) | 13.6 MiB (+296%) | 3.67 GiB (−4%) |
+| k0s | v1.37.2+k0s | sqlite | 848.6 MiB (+1%) | 1.70% (+12%) | 192.5 MiB (+70%) | 5.4 MiB (+58%) | 3.67 GiB (−4%) |
 | kairos | v1.37.2+k3s1 | sqlite | 890.3 MiB (+6%) | 🏆 **1.13%** (−26%) | 🏆 **106.7 MiB** (−6%) | 4.2 MiB (+23%) | 3.93 GiB (+3%) |
 | rke2 | v1.37.3+rke2r1 | etcd | 1.38 GiB (+68%) | 4.07% (+168%) | 352.8 MiB (+212%) | 5.8 MiB (+71%) | 6.99 GiB (+83%) |
-| canonical | v1.36.6 | etcd | 1.41 GiB (+71%) | 2.78% (+83%) | 390.7 MiB (+246%) | 16.5 MiB (+381%) | 6.05 GiB (+58%) |
+| canonical | v1.36.6 | etcd | 1.41 GiB (+71%) | 2.78% (+83%) | 390.7 MiB (+246%) | 5.8 MiB (+70%) | 6.05 GiB (+58%) |
 
 Every distro on etcd:
 
@@ -51,10 +51,10 @@ Every distro on etcd:
 | kubeadm | v1.37.3 | etcd | 853.4 MiB | 1.52% | 🏆 **124.2 MiB** | 🏆 **3.4 MiB** | 3.83 GiB |
 | talos* | v1.37.3 | etcd | 🏆 **756.1 MiB** (−11%) | 2.05% (+35%) | 158.6 MiB (+28%) | 4.3 MiB (+27%) | 🏆 **1.27 GiB** (−67%) |
 | k3s | v1.37.3+k3s1 | etcd | 1.10 GiB (+32%) | 1.61% (+6%) | 240.7 MiB (+94%) | 3.7 MiB (+9%) | 3.69 GiB (−4%) |
-| k0s | v1.37.2+k0s | etcd | 897.6 MiB (+5%) | 1.74% (+15%) | 207.1 MiB (+67%) | 13.6 MiB (+296%) | 3.76 GiB (−2%) |
+| k0s | v1.37.2+k0s | etcd | 897.6 MiB (+5%) | 1.74% (+15%) | 207.1 MiB (+67%) | 5.4 MiB (+58%) | 3.76 GiB (−2%) |
 | kairos | v1.37.2+k3s1 | etcd | 939.1 MiB (+10%) | 🏆 **1.24%** (−18%) | 214.7 MiB (+73%) | 4.1 MiB (+19%) | 4.08 GiB (+7%) |
 | rke2 | v1.37.3+rke2r1 | etcd | 1.39 GiB (+67%) | 4.52% (+197%) | 339.6 MiB (+173%) | 5.7 MiB (+66%) | 6.99 GiB (+83%) |
-| canonical | v1.36.6 | etcd | 1.45 GiB (+73%) | 2.96% (+95%) | 365.1 MiB (+194%) | 16.5 MiB (+382%) | 6.04 GiB (+58%) |
+| canonical | v1.36.6 | etcd | 1.45 GiB (+73%) | 2.96% (+95%) | 365.1 MiB (+194%) | 5.8 MiB (+70%) | 6.04 GiB (+58%) |
 
 \* Talos dashboard disabled.
 

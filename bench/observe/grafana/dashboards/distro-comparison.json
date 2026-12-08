@@ -197,7 +197,7 @@
         {
           "refId": "A",
           "legendFormat": "{{distro}}",
-          "expr": "sum by (distro) (increase(node_network_receive_bytes_total{distro=~\"$distro\", device!~\"lo|veth.*|cni.*|flannel.*|tap.*|cali.*|flannel.1|dummy\"}[$__range]) + increase(node_network_transmit_bytes_total{distro=~\"$distro\", device!~\"lo|veth.*|cni.*|flannel.*|tap.*|cali.*|flannel.1|dummy\"}[$__range]))"
+          "expr": "sum by (distro) (increase(node_network_receive_bytes_total{distro=~\"$distro\", device!~\"lo|veth.*|cni.*|flannel.*|tap.*|cali.*|lxc.*|cilium.*|kube-bridge|dummy.*\"}[$__range]) + increase(node_network_transmit_bytes_total{distro=~\"$distro\", device!~\"lo|veth.*|cni.*|flannel.*|tap.*|cali.*|lxc.*|cilium.*|kube-bridge|dummy.*\"}[$__range]))"
         }
       ]
     },
