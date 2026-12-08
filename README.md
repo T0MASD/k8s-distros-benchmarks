@@ -32,8 +32,9 @@ kubeadm; 🏆 is the smallest in each column.
 ## Idle
 
 - **Talos uses the least memory** and a third of the disk space of the others.
-- **Kairos uses the least CPU and disk I/O** on its defaults (SQLite).
-- **RKE2 and Canonical use ~70% more memory** than kubeadm and 2–3× its disk I/O.
+- **Least CPU**: Kairos on its defaults (SQLite), k0s on etcd. **Least disk I/O**:
+  Kairos on its defaults, Talos on etcd.
+- **RKE2 and Canonical use ~70% more memory** than kubeadm and the most disk I/O.
 
 Each distro on its own defaults:
 
@@ -51,13 +52,13 @@ Every distro on etcd:
 
 | distro | kubernetes | datastore | Memory | CPU | Disk I/O | Network | Disk used |
 |---|---|---|---|---|---|---|---|
-| kubeadm | v1.37.3 | etcd | 853.4 MiB | 1.52% | 🏆 **124.2 MiB** | 🏆 **3.4 MiB** | 3.83 GiB |
-| talos* | v1.37.3 | etcd | 🏆 **756.1 MiB** (−11%) | 2.05% (+35%) | 158.6 MiB (+28%) | 4.3 MiB (+27%) | 🏆 **1.27 GiB** (−67%) |
-| k3s | v1.37.3+k3s1 | etcd | 1.10 GiB (+32%) | 1.61% (+6%) | 240.7 MiB (+94%) | 3.7 MiB (+9%) | 3.69 GiB (−4%) |
-| k0s | v1.37.2+k0s | etcd | 897.6 MiB (+5%) | 1.74% (+15%) | 207.1 MiB (+67%) | 5.4 MiB (+58%) | 3.76 GiB (−2%) |
-| kairos | v1.37.2+k3s1 | etcd | 939.1 MiB (+10%) | 🏆 **1.24%** (−18%) | 214.7 MiB (+73%) | 4.1 MiB (+19%) | 4.08 GiB (+7%) |
-| rke2 | v1.37.3+rke2r1 | etcd | 1.39 GiB (+67%) | 4.52% (+197%) | 339.6 MiB (+173%) | 5.7 MiB (+66%) | 6.99 GiB (+83%) |
-| canonical | v1.36.6 | etcd | 1.45 GiB (+73%) | 2.96% (+95%) | 365.1 MiB (+194%) | 5.8 MiB (+70%) | 6.04 GiB (+58%) |
+| kubeadm | v1.37.3 | etcd | 843.2 MiB | 2.00% | 151.5 MiB | 5.5 MiB | 3.86 GiB |
+| talos* | v1.37.3 | etcd | 🏆 **771.3 MiB** (−9%) | 2.63% (+31%) | 🏆 **135.5 MiB** (−11%) | 4.3 MiB (−21%) | 🏆 **1.27 GiB** (−67%) |
+| k3s | v1.37.3+k3s1 | etcd | 1.07 GiB (+30%) | 1.62% (−19%) | 158.6 MiB (+5%) | 3.6 MiB (−35%) | 3.69 GiB (−4%) |
+| k0s | v1.37.3+k0s | etcd | 901.8 MiB (+7%) | 🏆 **1.30%** (−35%) | 178.6 MiB (+18%) | 🏆 **3.4 MiB** (−39%) | 3.74 GiB (−3%) |
+| kairos | v1.37.2+k3s1 | etcd | 949.8 MiB (+13%) | 1.76% (−12%) | 179.1 MiB (+18%) | 4.1 MiB (−26%) | 4.08 GiB (+6%) |
+| rke2 | v1.37.3+rke2r1 | etcd | 1.38 GiB (+68%) | 3.79% (+89%) | 273.9 MiB (+81%) | 3.6 MiB (−34%) | 6.97 GiB (+81%) |
+| canonical | v1.36.7 | etcd | 1.45 GiB (+76%) | 3.02% (+51%) | 410.2 MiB (+171%) | 5.8 MiB (+6%) | 6.05 GiB (+57%) |
 
 \* Talos dashboard disabled.
 
