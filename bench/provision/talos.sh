@@ -185,12 +185,19 @@ phase_install() {
 
   log "talos: bootstrapping the control plane"
   # an already-populated etcd means a previous run bootstrapped this disk
-  local bout; bout="$(tl bootstrap 2>&1)" || {
+  # "bootstrap is not available yet" means machined has not finished applying the
+  # config: retry for a while instead of leaving etcd unbootstrapped for good.
+  local bout tries=0
+  until bout="$(tl bootstrap 2>&1)"; do
     case "$bout" in
-      *"not empty"*|*AlreadyExists*) log "talos: etcd already bootstrapped, continuing" ;;
-      *) warn "talos: bootstrap returned non-zero: $(printf '%s' "$bout" | tail -1)" ;;
+      *"not empty"*|*AlreadyExists*) log "talos: etcd already bootstrapped, continuing"; break ;;
+      *"not available yet"*)
+        tries=$((tries + 1))
+        [ "$tries" -lt 30 ] || { warn "talos: bootstrap still not available after $((tries * 5))s"; break; }
+        sleep 5 ;;
+      *) warn "talos: bootstrap returned non-zero: $(printf '%s' "$bout" | tail -1)"; break ;;
     esac
-  }
+  done
 
   tl kubeconfig "$CFG_DIR/kubeconfig" --force --merge=false >/dev/null 2>&1 \
     || die "talos: could not fetch kubeconfig"
