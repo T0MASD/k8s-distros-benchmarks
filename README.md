@@ -64,6 +64,38 @@ Every distro on etcd:
 
 A fresh single-node cluster left alone for 60 minutes.
 
+## Single-node only: KubeSolo
+
+- **At idle KubeSolo is the lightest of the three**: 18% less memory than kubeadm,
+  about a third of its CPU and 37% less disk I/O.
+- **Under load it keeps the lowest memory and load average** but uses 13% more CPU
+  than kubeadm, and the last of the 49 pods was Ready after 9 s.
+- It still runs on Ubuntu, so Talos (1.27 GiB) needs far less disk space.
+
+Trade-offs: no scheduler (a webhook sets each pod's node), no etcd (SQLite behind
+Kine only), no overlay network, and it can never add a second node. It bundles
+Kubernetes v1.36, not 1.37. That is why it is kept out of the tables above.
+
+Idle, each on its defaults:
+
+| distro | kubernetes | datastore | Memory | CPU | Disk I/O | Network | Disk used |
+|---|---|---|---|---|---|---|---|
+| kubeadm | v1.37.3 | etcd | 853.4 MiB | 2.48% | 128.3 MiB | 3.4 MiB | 3.83 GiB |
+| k3s | v1.37.3+k3s1 | etcd | 1.10 GiB (+32%) | 1.92% (−22%) | 254.8 MiB (+99%) | 5.8 MiB (+69%) | 3.71 GiB (−3%) |
+| kubesolo | v1.36.6+kubesolo-v1.3.2 | sqlite | 🏆 **700.1 MiB** (−18%) | 🏆 **0.89%** (−64%) | 🏆 **80.5 MiB** (−37%) | 🏆 **3.3 MiB** (−4%) | 🏆 **3.33 GiB** (−13%) |
+
+Under load:
+
+| distro | kubernetes | datastore | Memory | CPU | Disk I/O | Network | Disk used | Load avg | All Ready | p95 pod-ready | Pods |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| kubeadm | v1.37.3 | etcd | 1.22 GiB | 🏆 **5.22%** | 61.7 MiB | 2.4 MiB | 3.84 GiB | 0.51 | 🏆 **6.0 s** | 6.0 s | 49 |
+| k3s | v1.37.3+k3s1 | etcd | 1.52 GiB (+25%) | 7.18% (+37%) | 81.0 MiB (+31%) | 2.4 MiB (+0%) | 3.70 GiB (−4%) | 0.38 (−26%) | 🏆 **6.0 s** (+0%) | 4.0 s (−33%) | 49 |
+| kubesolo | v1.36.6+kubesolo-v1.3.2 | sqlite | 🏆 **1.11 GiB** (−9%) | 5.91% (+13%) | 🏆 **60.2 MiB** (−2%) | 🏆 **2.4 MiB** (−1%) | 🏆 **3.34 GiB** (−13%) | 🏆 **0.16** (−69%) | 9.0 s (+50%) | 🏆 **2.0 s** (−67%) | 49 |
+
+KubeSolo v1.3.2, one run each, installed with `get.kubesolo.io` on its defaults (plus
+kubectl, which it does not ship).
+kubeadm and k3s rows are the ones from the tables above.
+
 ## Pre-release: Talos v1.15.0-beta.1
 
 - **No clear change at idle**: memory is slightly lower, and CPU moved by about half a
@@ -95,6 +127,7 @@ v1.15.0 is released.
 | `rke2` | official script | Ubuntu 24.04 |
 | `canonical` | `snap install k8s --channel=…` | Ubuntu 24.04 |
 | `kairos` | live ISO → `kairos-agent manual-install`, k3s bundled | Hadron (Kairos' musl+systemd base since v4.4.0) |
+| `kubesolo` | official script (`get.kubesolo.io`); single node only, so it has its own table | Ubuntu 24.04 |
 
 ## Caveats
 

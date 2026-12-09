@@ -443,7 +443,7 @@ datastore_probe_cmd() {
 for f in /var/lib/rancher/k3s/server/db/state.db \
          /var/lib/rancher/rke2/db/db \
          /var/lib/k0s/db/state.db \
-         /var/lib/kubesolo/kine/state.db; do
+         /var/lib/kubesolo/kine/db/state.db; do
   [ -e "$f" ] && echo "SQLITE:$f"
 done
 apiserver_seen=0; etcd_seen=0; k3s_seen=0
