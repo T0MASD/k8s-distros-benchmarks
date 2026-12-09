@@ -22,9 +22,9 @@ identical 2 vCPU / 4 GB / 20 GB VM with its own defaults, measured with
 | rke2 | v1.37.3+rke2r1 | etcd | 1.87 GiB (+53%) | 8.43% (+62%) | 119.0 MiB (+93%) | 2.4 MiB (+0%) | 6.99 GiB (+82%) | 0.42 (−18%) | 8.0 s (+33%) | 7.0 s (+17%) | 49 |
 | canonical | v1.36.6 | etcd | 1.92 GiB (+58%) | 8.12% (+56%) | 130.1 MiB (+111%) | 2.4 MiB (+1%) | 6.04 GiB (+57%) | 0.98 (+91%) | 11.0 s (+83%) | 10.0 s (+67%) | 49 |
 
-\* Talos dashboard disabled. Talos has no shell, so the harness's API polling (every
-10 s) reaches it over the network and adds ~2 MiB to its Network column; on the other
-distros the polls run inside the VM.
+\* Talos dashboard disabled. The harness polls the Kubernetes API every 10 s; for Talos
+those polls come from the host over the network and add ~2 MiB to its Network column,
+on the other distros they run inside the VM.
 
 49 `pause` pods started at once, measured for 10 minutes. Percentages are against
 kubeadm; 🏆 is the smallest in each column.
